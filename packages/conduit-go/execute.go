@@ -41,8 +41,12 @@ type CacheEntry struct {
 	Data    any
 }
 
-// inflightResult carries the outcome of a request another step may be awaiting.
-type inflightResult struct {
+// inflightCall is a request other steps may be awaiting. The owner sets data and
+// err, then closes done; every waiter reads them after done is closed. A value
+// sent on a channel would reach only one waiter, and the rest would read the
+// zero value from the closed channel.
+type inflightCall struct {
+	done chan struct{}
 	data any
 	err  error
 }
@@ -53,11 +57,11 @@ type inflightResult struct {
 type Cache struct {
 	mu       sync.Mutex
 	entries  map[string]CacheEntry
-	inflight map[string]chan inflightResult
+	inflight map[string]*inflightCall
 }
 
 func NewCache() *Cache {
-	return &Cache{entries: map[string]CacheEntry{}, inflight: map[string]chan inflightResult{}}
+	return &Cache{entries: map[string]CacheEntry{}, inflight: map[string]*inflightCall{}}
 }
 
 func (c *Cache) get(key string) (CacheEntry, bool) {
@@ -81,15 +85,15 @@ func (c *Cache) delete(key string) {
 
 // joinInflight atomically claims a key or joins the request already in flight.
 // Checking and setting separately would let two concurrent steps both miss.
-func (c *Cache) joinInflight(key string) (ch chan inflightResult, owner bool) {
+func (c *Cache) joinInflight(key string) (call *inflightCall, owner bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if existing, ok := c.inflight[key]; ok {
 		return existing, false
 	}
-	ch = make(chan inflightResult, 1)
-	c.inflight[key] = ch
-	return ch, true
+	call = &inflightCall{done: make(chan struct{})}
+	c.inflight[key] = call
+	return call, true
 }
 
 func (c *Cache) inflightDelete(key string) {
@@ -233,24 +237,24 @@ func runStep(ctx context.Context, s Step, execCtx map[string]any, cache *Cache, 
 	// so a shared cache entry only helps if an in-flight request is also shared.
 	// Without this, two identical GETs in the same wave would each issue their
 	// own request and the second would miss.
-	var done chan inflightResult
+	var call *inflightCall
 	if key != "" {
 		var owner bool
-		done, owner = cache.joinInflight(key)
+		call, owner = cache.joinInflight(key)
 		if !owner {
-			r := <-done
-			if r.err != nil {
-				return nil, r.err
+			<-call.done
+			if call.err != nil {
+				return nil, call.err
 			}
-			return r.data, nil
+			return call.data, nil
 		}
 		defer cache.inflightDelete(key)
 	}
 
 	data, err := fetch(ctx, s, urlStr, query, execCtx, opts)
-	if done != nil {
-		done <- inflightResult{data: data, err: err}
-		close(done)
+	if call != nil {
+		call.data, call.err = data, err
+		close(call.done)
 	}
 
 	if err != nil {
