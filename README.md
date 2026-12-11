@@ -119,6 +119,9 @@ await executeConduit(def, input, { cache });
 await executeConduit(def, input, { cache }); // fresh entries served without HTTP
 ```
 
+Concurrent runs sharing a `cache` also share requests still in flight, so a burst of runs
+against a cold cache issues each `GET` once.
+
 Without a `cache` option each execution uses a throwaway `Map`, so caching still dedups
 identical `GET`s within a single run. See
 [the caching rules](docs/syntax.md#caching) — including why you should not cache a URL

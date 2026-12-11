@@ -99,6 +99,19 @@ function buildCacheKey(method: string, url: string, query?: Record<string, unkno
   return `${method} ${url}?${params.toString()}`;
 }
 
+// In-flight GETs are tracked per cache, so runs sharing a caller-owned cache also
+// share requests that have not settled yet (as the Go `Cache` does).
+const inflightByCache = new WeakMap<ConduitCache, Map<string, Promise<unknown>>>();
+
+function inflightFor(cache: ConduitCache): Map<string, Promise<unknown>> {
+  let inflight = inflightByCache.get(cache);
+  if (!inflight) {
+    inflight = new Map();
+    inflightByCache.set(cache, inflight);
+  }
+  return inflight;
+}
+
 async function runStep(
   step: ConduitStep,
   context: ConduitContext,
@@ -207,7 +220,7 @@ export async function executeConduit(
   validateInput(input);
 
   const cache: ConduitCache = opts.cache ?? new Map();
-  const inflight = new Map<string, Promise<unknown>>();
+  const inflight = inflightFor(cache);
   const context: ConduitContext = { input, steps: {}, env };
   for (const wave of buildWaves(def.steps)) {
     await Promise.all(

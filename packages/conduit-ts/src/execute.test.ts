@@ -289,6 +289,16 @@ describe("GET cache", () => {
     expect(entry.expires).toBeLessThanOrEqual(Date.now() + 300_000);
   });
 
+  test("dedups concurrent runs sharing a caller-provided Map", async () => {
+    const cache: ConduitCache = new Map();
+    const outputs = await Promise.all(
+      [1, 2, 3].map(() => executeConduit(countedDef(300), {}, { cache })),
+    );
+    expect(countedHits).toBe(1);
+    expect(outputs[1]).toEqual(outputs[0]);
+    expect(outputs[2]).toEqual(outputs[0]);
+  });
+
   test("creates a throwaway cache when none is provided", async () => {
     await executeConduit(countedDef(300), {});
     await executeConduit(countedDef(300), {});

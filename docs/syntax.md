@@ -338,7 +338,8 @@ no caching.
   carrying different credentials, so do not set `cache_ttl` on a URL whose response varies
   by auth. A response cached under one user's token can otherwise be handed to another.
 - Identical `GET`s in the same run are deduplicated, including parallel steps in one
-  wave — the second caller awaits the first request instead of issuing its own.
+  wave — the second caller awaits the first request instead of issuing its own. Runs
+  sharing a cache share this too, so concurrent runs against a cold cache fetch once.
 - Failures are never cached, and an entry that has expired is refetched on next access.
 - Entries live in a `Map` you own, so they can be shared across runs or discarded with
   `.clear()`. See [GET caching](../README.md#get-caching) for the programmatic API.
