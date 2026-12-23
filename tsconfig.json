@@ -12,5 +12,5 @@
     "isolatedModules": true,
     "noEmit": true
   },
-  "include": ["spec/**/*.ts"]
+  "include": ["spec/**/*.ts", "scripts/**/*.ts"]
 }

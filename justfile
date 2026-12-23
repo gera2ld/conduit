@@ -86,16 +86,6 @@ deps:
     bun install
     cd {{ go_dir }} && go mod download
 
-# Tag the Go module with the current npm version
-tag-go:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    version=$(bun -e 'process.stdout.write(require("./packages/conduit-ts/package.json").version)')
-    tag="{{ go_dir }}/v$version"
-    if git rev-parse "$tag" >/dev/null 2>&1; then
-      echo "$tag already exists at $(git rev-parse --short "$tag")"
-      exit 1
-    fi
-    git tag "$tag"
-    echo "tagged $tag at $(git rev-parse --short HEAD)"
-    echo "push it with: git push origin $tag"
+# Set the version, commit and tag both packages, e.g. `just release 0.4.0`
+release version:
+    bun scripts/release.ts {{ version }}
