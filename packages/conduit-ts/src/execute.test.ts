@@ -53,6 +53,18 @@ beforeAll(() => {
         case "/text": {
           return new Response("plain text", { headers: { "content-type": "text/plain" } });
         }
+        case "/users/1": {
+          return Response.json({ id: 1, name: "Leanne Graham", email: "leanne@example.com" });
+        }
+        case "/posts": {
+          const posts = [
+            { userId: 1, title: "first" },
+            { userId: 2, title: "someone else's" },
+            { userId: 1, title: "second" },
+          ];
+          const userId = Number(url.searchParams.get("userId"));
+          return Response.json(posts.filter((post) => post.userId === userId));
+        }
         case "/notfound": {
           return Response.json({ error: "missing" }, { status: 404 });
         }
@@ -563,14 +575,15 @@ describe("parseConduit", () => {
 });
 
 describe("user_posts example", () => {
-  test("runs against the live JSONPlaceholder API", async () => {
+  test("runs against a local stand-in for JSONPlaceholder", async () => {
     const raw = await Bun.file(new URL("../examples/user-posts.yaml", import.meta.url)).text();
-    const def = parseConduit(loadYaml(raw));
-    expect(def.name).toBe("user_posts");
-    const output = (await executeConduit(def, { user_id: 1 })) as any;
-    expect(output.user).toBe("Leanne Graham");
-    expect(output.email).toContain("@");
-    expect(output.post_titles).toEqual(expect.arrayContaining([expect.any(String)]));
+    const local = raw.replaceAll("https://jsonplaceholder.typicode.com", baseUrl);
+    expect(local).not.toContain("https://");
+    expect(await executeConduit(parseConduit(loadYaml(local)), { user_id: 1 })).toEqual({
+      user: "Leanne Graham",
+      email: "leanne@example.com",
+      post_titles: ["first", "second"],
+    });
   });
 });
 

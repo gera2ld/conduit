@@ -35,7 +35,11 @@ spec:
     bun run spec
 
 # Conformance corpus including the timeout case, both implementations
-spec-slow: spec-slow-go
+[parallel]
+spec-slow: spec-slow-ts spec-slow-go
+
+# Same corpus, TypeScript side, including the 10s timeout case
+spec-slow-ts:
     CONDUIT_SPEC_SLOW=1 bun run spec
 
 # Go expression-engine parity gate, and the shared corpus run against Go
