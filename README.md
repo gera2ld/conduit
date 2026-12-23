@@ -144,7 +144,7 @@ See [`examples/user-posts.yaml`](./packages/conduit-ts/examples/user-posts.yaml)
 
 ## CLI
 
-The package ships a `conduit` bin that runs under Node (18+) and Bun:
+The package ships a `conduit` bin that runs under Node (22.12+) and Bun:
 
 ```sh
 conduit run <path | url | -> [-i <json> | -f <file> | -f -]
