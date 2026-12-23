@@ -1,0 +1,11 @@
+name: form_file_needs_only_base64
+steps:
+  - id: s
+    method: POST
+    url: '"{{base_url}}/echo"'
+    body:
+      type: form
+      transform: |
+        { "a": { "base64": "AP8=" } }
+output:
+  transform: '$conduit_json("s").multipart'

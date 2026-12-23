@@ -1,0 +1,1 @@
+body.transform must evaluate to a string when body.type is "text"

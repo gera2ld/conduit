@@ -2,8 +2,8 @@ package conduitgo
 
 import (
 	"fmt"
+	"maps"
 	"math"
-	"sort"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -20,6 +20,55 @@ const (
 	MethodDelete Method = "DELETE"
 )
 
+// PayloadType selects how a transform's value becomes a body or a run's output. Empty
+// means json.
+type PayloadType string
+
+const (
+	PayloadJSON PayloadType = "json"
+	// PayloadForm is for request bodies only.
+	PayloadForm             PayloadType = "form"
+	PayloadText             PayloadType = "text"
+	PayloadBinaryFromBase64 PayloadType = "binary_from_base64"
+)
+
+// Payload is a step's body or a run's output: an expression, and what to make of its
+// value.
+type Payload struct {
+	Type      PayloadType `yaml:"type"`
+	Transform string      `yaml:"transform"`
+}
+
+// UnmarshalYAML rejects unknown keys, so that a misspelled `type` is not ignored.
+func (p *Payload) UnmarshalYAML(node *yaml.Node) error {
+	type plain Payload
+	if err := node.Decode((*plain)(p)); err != nil {
+		return err
+	}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		if key := node.Content[i].Value; key != "type" && key != "transform" {
+			return fmt.Errorf("Unrecognized key: %q", key)
+		}
+	}
+	return nil
+}
+
+// validate checks a payload found in the field called name.
+func (p *Payload) validate(name string) error {
+	if p.Transform == "" {
+		return fmt.Errorf("%s.transform must not be empty", name)
+	}
+	switch p.Type {
+	case "", PayloadJSON, PayloadText, PayloadBinaryFromBase64:
+		return nil
+	case PayloadForm:
+		if name == "body" {
+			return nil
+		}
+	}
+	return fmt.Errorf("invalid %s.type %q", name, p.Type)
+}
+
 // Step is one HTTP request. Unknown fields are tolerated, matching the runtime
 // parser: a typo in a step is silently ignored rather than rejected.
 type Step struct {
@@ -28,21 +77,41 @@ type Step struct {
 	Method         Method            `yaml:"method"`
 	Headers        map[string]string `yaml:"headers"`
 	QueryTransform *string           `yaml:"query_transform"`
-	BodyTransform  *string           `yaml:"body_transform"`
-	Needs          []string          `yaml:"needs"`
-	CacheTTL       *float64          `yaml:"cache_ttl"`
-	OutputSchema   any               `yaml:"output_schema"`
+	Body           *Payload          `yaml:"body"`
+	// Deprecated: use Body. The same as a json body with this transform.
+	BodyTransform *string  `yaml:"body_transform"`
+	Needs         []string `yaml:"needs"`
+	CacheTTL      *float64 `yaml:"cache_ttl"`
+	OutputSchema  any      `yaml:"output_schema"`
 }
 
 // Conduit is a parsed definition.
 type Conduit struct {
-	Schema          string `yaml:"$schema"`
-	Name            string `yaml:"name"`
-	Description     string `yaml:"description"`
-	InputSchema     any    `yaml:"input_schema"`
-	OutputSchema    any    `yaml:"output_schema"`
-	Steps           []Step `yaml:"steps"`
+	Schema       string   `yaml:"$schema"`
+	Name         string   `yaml:"name"`
+	Description  string   `yaml:"description"`
+	InputSchema  any      `yaml:"input_schema"`
+	OutputSchema any      `yaml:"output_schema"`
+	Steps        []Step   `yaml:"steps"`
+	Output       *Payload `yaml:"output"`
+	// Deprecated: use Output. The same as a json output with this transform.
 	OutputTransform string `yaml:"output_transform"`
+}
+
+// body returns the step's body, however it was written, or nil.
+func (s Step) body() *Payload {
+	if s.Body == nil && s.BodyTransform != nil {
+		return &Payload{Transform: *s.BodyTransform}
+	}
+	return s.Body
+}
+
+// output returns the run's output, however it was written.
+func (c *Conduit) output() *Payload {
+	if c.Output == nil {
+		return &Payload{Transform: c.OutputTransform}
+	}
+	return c.Output
 }
 
 // topLevelKeys is the complete set of keys accepted at the top level. Anything
@@ -50,7 +119,7 @@ type Conduit struct {
 var topLevelKeys = map[string]bool{
 	"$schema": true, "name": true, "description": true,
 	"input_schema": true, "output_schema": true,
-	"steps": true, "output_transform": true,
+	"steps": true, "output": true, "output_transform": true,
 }
 
 func validMethod(m Method) bool {
@@ -88,8 +157,15 @@ func Parse(src []byte) (*Conduit, error) {
 	if len(c.Steps) == 0 {
 		return nil, fmt.Errorf("invalid conduit: steps must contain at least one step")
 	}
-	if strings.TrimSpace(c.OutputTransform) == "" {
-		return nil, fmt.Errorf("invalid conduit: output_transform must not be empty")
+	if c.Output != nil {
+		if c.OutputTransform != "" {
+			return nil, fmt.Errorf("invalid conduit: output and output_transform are both set; use output")
+		}
+		if err := c.Output.validate("output"); err != nil {
+			return nil, fmt.Errorf("invalid conduit: %v", err)
+		}
+	} else if strings.TrimSpace(c.OutputTransform) == "" {
+		return nil, fmt.Errorf("invalid conduit: output is required")
 	}
 
 	ids := make(map[string]int, len(c.Steps))
@@ -112,6 +188,14 @@ func Parse(src []byte) (*Conduit, error) {
 		} else if !validMethod(s.Method) {
 			return nil, fmt.Errorf("invalid conduit: step %q: invalid method %q", s.ID, s.Method)
 		}
+		if s.Body != nil {
+			if s.BodyTransform != nil {
+				return nil, fmt.Errorf("invalid conduit: Step %q has both body and body_transform; use body", s.ID)
+			}
+			if err := s.Body.validate("body"); err != nil {
+				return nil, fmt.Errorf("invalid conduit: step %q: %v", s.ID, err)
+			}
+		}
 		if s.CacheTTL != nil && (*s.CacheTTL < 0 || math.IsNaN(*s.CacheTTL)) {
 			return nil, fmt.Errorf("invalid conduit: step %q: cache_ttl must be >= 0", s.ID)
 		}
@@ -130,19 +214,17 @@ func Parse(src []byte) (*Conduit, error) {
 	return &c, nil
 }
 
-// Wave is a set of steps that may run concurrently.
-type Wave []Step
-
-// Waves topologically groups steps: every step lands after all of its needs.
-// A cycle is reported here rather than at parse time, matching the reference.
-func (c *Conduit) Waves() ([]Wave, error) {
+// resolveNeeds returns, for each step, the steps its needs name, directly or through
+// another step. A cycle is reported here rather than at parse time, matching the
+// reference.
+func (c *Conduit) resolveNeeds() (map[string]map[string]bool, error) {
 	byID := make(map[string]Step, len(c.Steps))
 	for _, s := range c.Steps {
 		byID[s.ID] = s
 	}
 
 	state := make(map[string]int, len(c.Steps)) // 0=unvisited 1=visiting 2=done
-	order := make([]Step, 0, len(c.Steps))
+	resolved := make(map[string]map[string]bool, len(c.Steps))
 
 	var visit func(Step) error
 	visit = func(s Step) error {
@@ -153,15 +235,18 @@ func (c *Conduit) Waves() ([]Wave, error) {
 			return fmt.Errorf("Cycle detected in conduit steps involving %q", s.ID)
 		}
 		state[s.ID] = 1
+		all := map[string]bool{}
 		for _, dep := range s.Needs {
 			if parent, ok := byID[dep]; ok {
 				if err := visit(parent); err != nil {
 					return err
 				}
+				all[dep] = true
+				maps.Copy(all, resolved[dep])
 			}
 		}
 		state[s.ID] = 2
-		order = append(order, s)
+		resolved[s.ID] = all
 		return nil
 	}
 
@@ -171,32 +256,5 @@ func (c *Conduit) Waves() ([]Wave, error) {
 		}
 	}
 
-	depth := make(map[string]int, len(c.Steps))
-	var waves []Wave
-	for _, s := range order {
-		d := 0
-		if len(s.Needs) > 0 {
-			for _, dep := range s.Needs {
-				if dv, ok := depth[dep]; ok && dv+1 > d {
-					d = dv + 1
-				}
-			}
-		}
-		depth[s.ID] = d
-		for len(waves) <= d {
-			waves = append(waves, Wave{})
-		}
-		waves[d] = append(waves[d], s)
-	}
-	return waves, nil
-}
-
-// stepIDs is a small helper used in tests to assert wave membership.
-func (w Wave) stepIDs() []string {
-	out := make([]string, len(w))
-	for i, s := range w {
-		out[i] = s.ID
-	}
-	sort.Strings(out)
-	return out
+	return resolved, nil
 }

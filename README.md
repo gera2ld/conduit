@@ -6,7 +6,8 @@ A **conduit** is a YAML/JSON definition that:
 
 - runs a list of steps (HTTP requests) in dependency order, parallelizing independent steps
 - builds each request's URL, headers, query params and body with [JSONata](https://jsonata.org) expressions evaluated against a shared context
-- exposes previous responses to later steps (`steps.<id>`)
+- sends JSON, form, text or binary bodies, and returns JSON, text or binary
+- exposes previous responses to later steps with `$conduit_json("<id>")`, or as text or base64
 - optionally validates the input and each/final output against loose JSON Schemas (via [ajv](https://ajv.js.org))
 
 ## Try it without installing
@@ -57,29 +58,29 @@ steps:
       required: [id, name]
 
   - id: posts
-    needs: [user]
     url: '"https://jsonplaceholder.typicode.com/posts"'
-    query_transform: '{ "userId": steps.user.id, "_limit": $number(input.limit ?? 3) }'
+    query_transform: '{ "userId": $conduit_json("user").id, "_limit": $number(input.limit ?? 3) }'
     output_schema:
       type: array
 
-output_transform: |
-  {
-    "user_name": steps.user.name,
-    "post_ids": steps.posts.id[],
-    "post_titles": steps.posts.title[]
-  }
+output:
+  transform: |
+    {
+      "user_name": $conduit_json("user").name,
+      "post_ids": $conduit_json("posts").id[],
+      "post_titles": $conduit_json("posts").title[]
+    }
 ```
 
 ```sh
 conduit run user-posts.yaml -i '{"user_id": 1, "limit": 3}'
 ```
 
-Each step's `url`, `headers`, `query_transform` and `body_transform` are
+Each step's `url`, `headers`, `query_transform` and `body.transform`, and `output.transform`, are
 [JSONata](https://jsonata.org) expressions evaluated against a shared
-`{ input, steps, env }` context, where `steps` holds the responses of earlier steps.
-Steps run in dependency order, so `needs` both orders a step and exposes another
-step's response to it.
+`{ input, env }` context. `$conduit_json("user")` reads the response of the step `user`.
+Reading a response waits for its step, so steps run in dependency order and everything else
+runs in parallel.
 
 **[→ Full syntax reference](docs/syntax.md)** — every field, the execution model,
 expression recipes, caching and validation rules, and a pitfalls checklist.
@@ -165,8 +166,8 @@ echo '{"user_id":1}' | conduit run -f - my-conduit.yaml
 
 Input precedence: `-i` > `--input-file` > piped stdin > `{}`. When the conduit itself
 is read from stdin, that stream is consumed — pass input via `-i` or `--input-file <path>`
-(`-f -` is rejected in that case). Progress logs go to stderr; only the JSON result goes
-to stdout. Exit codes: `0` ok, `1` usage/parse/validation errors, `2` execution errors.
+(`-f -` is rejected in that case). Progress logs go to stderr; only the result goes
+to stdout: JSON by default, or raw text or bytes with `output.type`. Exit codes: `0` ok, `1` usage/parse/validation errors, `2` execution errors.
 
 ## License
 

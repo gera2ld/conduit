@@ -16,8 +16,9 @@
 //	out, err := conduitgo.Run(ctx, def, map[string]any{"user_id": 1}, conduitgo.Options{})
 //
 // The expression language is JSONata, and the context every expression is evaluated
-// against is {input, steps, env}. steps holds the parsed response of each completed
-// step, so a later step can read an earlier one's result.
+// against is {input, env}. Given a step id, $conduit_json, $conduit_text,
+// $conduit_base64 and $conduit_headers read the response of a completed step. The
+// older steps.<id> still works but is deprecated.
 //
 // # Versioning
 //

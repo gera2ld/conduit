@@ -1,0 +1,9 @@
+name: defaults
+steps:
+  - id: a
+    method: POST
+    url: '"{{base_url}}/echo"'
+    body:
+      transform: '{ "n": 1 }'
+output:
+  transform: '$conduit_json("a").body'

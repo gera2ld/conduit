@@ -1,0 +1,13 @@
+{
+  "routes": [
+    {
+      "path": "/file",
+      "bodyBase64": "iVBORw0KGgoA//79gA==",
+      "contentType": "image/png"
+    },
+    {
+      "path": "/echo",
+      "kind": "echo"
+    }
+  ]
+}

@@ -28,6 +28,8 @@ beforeAll(() => {
           return new Response(pingYaml());
         case "/conduit.json":
           return Response.json(pingJson());
+        case "/bytes":
+          return new Response(new Uint8Array([255, 0, 10, 254]));
         case "/ping":
           return Response.json({ pong: true });
         default:
@@ -121,4 +123,22 @@ describe("cli conduit sources", () => {
     expect(r.exit).toBe(0);
     expect(r.out).toContain("✓ user_posts");
   });
+});
+
+test("writes text and binary output raw", async () => {
+  const run = async (type: string, expr: string) => {
+    const def = {
+      name: "raw",
+      steps: [{ id: "s", url: `"${baseUrl}/${type === "text" ? "ping" : "bytes"}"` }],
+      output: { type, transform: expr },
+    };
+    const proc = Bun.spawn(["bun", CLI, "run", "-", "-i", "{}"], {
+      stdin: new TextEncoder().encode(JSON.stringify(def)),
+      stdout: "pipe",
+      stderr: "ignore",
+    });
+    return new Uint8Array(await new Response(proc.stdout).arrayBuffer());
+  };
+  expect(new TextDecoder().decode(await run("text", '$conduit_text("s")'))).toBe('{"pong":true}');
+  expect([...(await run("binary_from_base64", '$conduit_base64("s")'))]).toEqual([255, 0, 10, 254]);
 });

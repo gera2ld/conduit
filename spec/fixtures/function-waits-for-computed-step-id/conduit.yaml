@@ -1,0 +1,8 @@
+name: function_waits_for_computed_step_id
+steps:
+  - id: b
+    url: '"{{base_url}}/echo"'
+    query_transform: '{ "v": $conduit_json(input.source).v }'
+  - id: a
+    url: '"{{base_url}}/json"'
+output_transform: '$conduit_json("b").query.v'

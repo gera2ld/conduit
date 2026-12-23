@@ -1,0 +1,7 @@
+name: base64_output_rejects_other_values
+steps:
+  - id: a
+    url: '"{{base_url}}/json"'
+output:
+  type: binary_from_base64
+  transform: '$conduit_json("a")'

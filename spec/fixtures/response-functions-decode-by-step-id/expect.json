@@ -1,0 +1,11 @@
+{
+  "text": "{\"a\":1,\"list\":[{\"v\":1},{\"v\":2}]}",
+  "json": 2,
+  "base64": "eyJhIjoxLCJsaXN0IjpbeyJ2IjoxfSx7InYiOjJ9XX0=",
+  "piped": 1,
+  "mapped": [
+    2,
+    3
+  ],
+  "auto": 1
+}

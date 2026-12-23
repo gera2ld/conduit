@@ -1,0 +1,15 @@
+name: cached_same_wave
+steps:
+  - id: a
+    url: '"{{base_url}}/a"'
+    cache_ttl: 60
+  # On the second run `a` comes straight from the cache, before b's later headers are
+  # evaluated. Without `needs`, b must still not see it.
+  - id: b
+    url: '"{{base_url}}/echo"'
+    headers:
+      x-one: '"1"'
+      x-two: '"2"'
+      x-three: '"3"'
+      x-saw: '$exists(steps.a) ? "yes" : "no"'
+output_transform: '$lookup($conduit_json("b").headers, "x-saw")'

@@ -13,6 +13,10 @@ export function compileExpr(src: string): JsonataExpression {
   return expr;
 }
 
-export async function evalExpr<T = unknown>(src: string, context: unknown): Promise<T> {
-  return (await compileExpr(src).evaluate(context)) as T;
+export async function evalExpr<T = unknown>(
+  src: string,
+  context: unknown,
+  bindings?: Record<string, unknown>,
+): Promise<T> {
+  return (await compileExpr(src).evaluate(context, bindings)) as T;
 }

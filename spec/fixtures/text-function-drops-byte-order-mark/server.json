@@ -1,0 +1,9 @@
+{
+  "routes": [
+    {
+      "path": "/csv",
+      "bodyBase64": "77u/YSxi",
+      "contentType": "text/csv"
+    }
+  ]
+}

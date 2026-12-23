@@ -1,0 +1,8 @@
+name: needs_orders_steps_without_reading
+steps:
+  - id: b
+    url: '"{{base_url}}/hits"'
+    needs: [a]
+  - id: a
+    url: '"{{base_url}}/hits"'
+output_transform: '{ "a": $conduit_json("a").hits, "b": $conduit_json("b").hits }'

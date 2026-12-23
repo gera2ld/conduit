@@ -1,0 +1,6 @@
+name: text_function_drops_byte_order_mark
+steps:
+  - id: s
+    url: '"{{base_url}}/csv"'
+output_transform: |
+  $conduit_text("s")

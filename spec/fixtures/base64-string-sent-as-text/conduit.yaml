@@ -1,0 +1,13 @@
+name: base64_string_sent_as_text
+steps:
+  - id: a
+    url: '"{{base_url}}/file"'
+  - id: b
+    needs: [a]
+    method: POST
+    url: '"{{base_url}}/echo"'
+    body:
+      type: text
+      transform: '$conduit_base64("a")'
+output:
+  transform: '$conduit_json("b").body'

@@ -1,0 +1,22 @@
+[
+  {
+    "name": "f[]",
+    "filename": "1",
+    "content_type": "application/octet-stream",
+    "base64": "AA=="
+  },
+  {
+    "name": "f[]",
+    "filename": "2",
+    "content_type": "application/octet-stream",
+    "base64": "AQ=="
+  },
+  {
+    "name": "t[]",
+    "text": "x"
+  },
+  {
+    "name": "t[]",
+    "text": "y"
+  }
+]

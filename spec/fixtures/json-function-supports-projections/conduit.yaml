@@ -1,0 +1,15 @@
+name: json_projections
+steps:
+  - id: orders
+    url: '"{{base_url}}/orders"'
+output_transform: |
+  {
+    "one": $conduit_json("orders").orders[price > 200].id,
+    "forced": $conduit_json("orders").orders[price > 200].id[],
+    "many": $conduit_json("orders").orders[price > 100].id,
+    "unmapped": $conduit_json("orders").orders{ "id": id },
+    "mapped": $conduit_json("orders").orders.{ "id": id },
+    "bound": $map($conduit_json("orders").orders, function($o) { $o.price * $o.qty }),
+    "missing": $conduit_json("orders").nope ?? "absent",
+    "top": $conduit_json("orders").orders.id[]
+  }

@@ -70,7 +70,7 @@ describe("schema agrees with the runtime parser", () => {
             method: "POST",
             headers: { authorization: '"Bearer x"' },
             query_transform: '{ "a": 1 }',
-            body_transform: '{ "b": 2 }',
+            body: { type: "form", transform: '{ "b": 2 }' },
             needs: ["t"],
             cache_ttl: 30,
             output_schema: { type: "object" },
@@ -95,6 +95,29 @@ describe("schema agrees with the runtime parser", () => {
     ["empty step url", base({ steps: [baseStep({ url: "" })] })],
     ["bad method", base({ steps: [baseStep({ method: "HEAD" })] })],
     ["lowercase method", base({ steps: [baseStep({ method: "get" })] })],
+    ...["json", "form", "text", "binary_from_base64", "base64", "binary", "", null].map(
+      (type): [string, unknown] => [
+        `body.type ${type}`,
+        base({ steps: [baseStep({ body: { type, transform: "1" } })] }),
+      ],
+    ),
+    ...["json", "text", "binary_from_base64", "base64", "form", "", null].map(
+      (type): [string, unknown] => [
+        `output.type ${type}`,
+        base({ output_transform: undefined, output: { type, transform: "1" } }),
+      ],
+    ),
+    ["body without type", base({ steps: [baseStep({ body: { transform: "1" } })] })],
+    ["body without transform", base({ steps: [baseStep({ body: { type: "text" } })] })],
+    ["body with unknown key", base({ steps: [baseStep({ body: { transform: "1", x: 1 } })] })],
+    [
+      "body and body_transform",
+      base({ steps: [baseStep({ body: { transform: "1" }, body_transform: "1" })] }),
+    ],
+    ["body_transform alone", base({ steps: [baseStep({ body_transform: "1" })] })],
+    ["output and output_transform", base({ output: { transform: "1" } })],
+    ["output without transform", base({ output_transform: undefined, output: { type: "text" } })],
+    ["output as a string", base({ output_transform: undefined, output: "1" })],
     ["negative cache_ttl", base({ steps: [baseStep({ cache_ttl: -5 })] })],
     ["string cache_ttl", base({ steps: [baseStep({ cache_ttl: "300" })] })],
     ["non-string header value", base({ steps: [baseStep({ headers: { a: 1 } })] })],

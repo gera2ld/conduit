@@ -1,0 +1,16 @@
+[
+  {
+    "name": "count",
+    "text": "3"
+  },
+  {
+    "name": "photo",
+    "filename": "photo.png",
+    "content_type": "image/png",
+    "base64": "iVBORw0KGgoA//79gA=="
+  },
+  {
+    "name": "title",
+    "text": "Caf\u00e9\nmenu"
+  }
+]

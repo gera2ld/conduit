@@ -1,0 +1,11 @@
+name: function_waits_without_needs
+steps:
+  - id: c
+    url: '"{{base_url}}/echo"'
+    query_transform: '{ "v": $conduit_json("b").query.v & "c" }'
+  - id: b
+    url: '"{{base_url}}/echo"'
+    query_transform: '{ "v": $conduit_json("a").v & "b" }'
+  - id: a
+    url: '"{{base_url}}/json"'
+output_transform: '$conduit_json("c").query.v'

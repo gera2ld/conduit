@@ -1,0 +1,14 @@
+{
+  "routes": [
+    {
+      "path": "/json",
+      "body": {
+        "v": 1
+      }
+    },
+    {
+      "path": "/echo",
+      "kind": "echo"
+    }
+  ]
+}

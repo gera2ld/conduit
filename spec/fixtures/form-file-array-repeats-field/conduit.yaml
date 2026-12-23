@@ -1,0 +1,11 @@
+name: form_file_array_repeats_field
+steps:
+  - id: s
+    method: POST
+    url: '"{{base_url}}/echo"'
+    body:
+      type: form
+      transform: |
+        { "f": [{ "base64": "AA==", "filename": "1" }, { "base64": "AQ==", "filename": "2" }], "t": ["x", "y"] }
+output:
+  transform: '$conduit_json("s").multipart'

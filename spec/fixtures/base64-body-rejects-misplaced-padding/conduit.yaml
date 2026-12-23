@@ -1,0 +1,10 @@
+name: base64_body_rejects_misplaced_padding
+steps:
+  - id: b
+    method: POST
+    url: '"{{base_url}}/echo"'
+    body:
+      type: binary_from_base64
+      transform: '"AA==AA"'
+output:
+  transform: '1'

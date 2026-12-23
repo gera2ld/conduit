@@ -204,7 +204,12 @@ program
       }
       const input = await loadInput(opts, cmd, fromStdin);
       const output = await executeConduit(def, input);
-      console.log(JSON.stringify(output, null, 2));
+      // Text and bytes go out untouched, so they can be piped or redirected to a file.
+      if (output instanceof Uint8Array || def.output?.type === "text") {
+        process.stdout.write(output as Uint8Array | string);
+      } else {
+        console.log(JSON.stringify(output, null, 2));
+      }
     } catch (err) {
       const { ZodError } = await import("zod");
       if (err instanceof ZodError) {

@@ -1,0 +1,13 @@
+name: form_file_content_type_header_is_replaced
+steps:
+  - id: s
+    method: POST
+    url: '"{{base_url}}/echo"'
+    headers:
+      content-type: '"multipart/form-data"'
+    body:
+      type: form
+      transform: |
+        { "a": { "base64": "AP8=" } }
+output:
+  transform: '$split($lookup($conduit_json("s").headers, "content-type"), "; boundary=")[0]'

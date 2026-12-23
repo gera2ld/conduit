@@ -1,0 +1,6 @@
+name: step_reading_itself_detected
+steps:
+  - id: a
+    url: '"{{base_url}}/echo"'
+    query_transform: '{ "v": $conduit_text("a") }'
+output_transform: "1"

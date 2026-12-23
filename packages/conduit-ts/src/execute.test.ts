@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { compileConduit } from "./compile";
-import { buildWaves, executeConduit, type ConduitCache } from "./execute";
+import { executeConduit, type ConduitCache } from "./execute";
 import { conduitSchema, parseConduit, type Conduit } from "./types";
 import { load as loadYaml } from "js-yaml";
 
@@ -245,20 +245,55 @@ describe("executeConduit", () => {
       "Cycle detected in conduit steps",
     );
   });
+});
 
-  test("runs independent steps in parallel waves", () => {
-    const waves = buildWaves(
-      conduitSchema.parse({
-        name: "waves",
-        steps: [
-          { id: "a", url: "https://example.com/a" },
-          { id: "b", url: "https://example.com/b" },
-          { id: "c", url: "https://example.com/c", needs: ["a", "b"] },
-        ],
-        output_transform: "null",
-      }).steps,
-    );
-    expect(waves.map((wave) => wave.map((s) => s.id))).toEqual([["a", "b"], ["c"]]);
+describe("scheduling", () => {
+  function recordingServer() {
+    const seen: string[] = [];
+    const recorder = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        const path = new URL(request.url).pathname;
+        seen.push(path);
+        if (path === "/slow") await Bun.sleep(80);
+        return path === "/fail" ? new Response("no", { status: 500 }) : Response.json({ path });
+      },
+    });
+    return { seen, url: `http://localhost:${recorder.port}`, stop: () => recorder.stop(true) };
+  }
+
+  test("a step waits only for the steps it reads", async () => {
+    const { seen, url, stop } = recordingServer();
+    const def = parseConduit({
+      name: "order",
+      steps: [
+        { id: "slow", url: `"${url}/slow"` },
+        { id: "after_slow", url: `"${url}/after_slow"`, headers: { a: '$conduit_text("slow")' } },
+        { id: "fast", url: `"${url}/fast"` },
+        { id: "after_fast", url: `"${url}/after_fast"`, headers: { a: '$conduit_text("fast")' } },
+      ],
+      output_transform: "1",
+    });
+    await executeConduit(def, {});
+    expect(seen.slice(-2)).toEqual(["/after_fast", "/after_slow"]);
+    stop();
+  });
+
+  test("sends no further requests once a step has failed", async () => {
+    const { seen, url, stop } = recordingServer();
+    const def = parseConduit({
+      name: "stop",
+      steps: [
+        { id: "fail", url: `"${url}/fail"` },
+        { id: "slow", url: `"${url}/slow"` },
+        { id: "next", url: `"${url}/next"`, headers: { a: '$conduit_text("slow")' } },
+      ],
+      output_transform: "1",
+    });
+    await expect(executeConduit(def, {})).rejects.toThrow('Step "fail" failed');
+    await Bun.sleep(150);
+    expect(seen.sort()).toEqual(["/fail", "/slow"]);
+    stop();
   });
 });
 
@@ -393,6 +428,20 @@ describe("GET cache", () => {
       seeded: true,
     });
     expect(countedHits).toBe(0);
+  });
+
+  test("rebuilds the response of an entry seeded without one", async () => {
+    const def = parseConduit({
+      ...countedDef(300),
+      output_transform: `$conduit_text("${countedDef(300).steps[0]!.id}")`,
+    });
+    const cache: ConduitCache = new Map();
+    await executeConduit(def, {}, { cache });
+    for (const entry of cache.values()) {
+      delete entry.response;
+      entry.data = { seeded: true };
+    }
+    await expect(executeConduit(def, {}, { cache })).resolves.toBe('{"seeded":true}');
   });
 
   test("does not cache failures", async () => {

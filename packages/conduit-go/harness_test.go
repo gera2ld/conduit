@@ -1,6 +1,11 @@
 package conduitgo
 
 import (
+	"io"
+	"mime"
+	"mime/multipart"
+
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -25,6 +30,7 @@ type routeSpec struct {
 	Status      int             `json:"status"`
 	ContentType string          `json:"contentType"`
 	Body        json.RawMessage `json:"body"`
+	BodyBase64  string          `json:"bodyBase64"`
 	DelayMs     int             `json:"delayMs"`
 }
 
@@ -184,6 +190,11 @@ func serve(t *testing.T, spec serverSpec) *httptest.Server {
 					"query":   queryToAny(req),
 					"headers": headerToAny(req),
 					"body":    body,
+					// The exact bytes, since decoding a binary body as text is lossy.
+					"body_base64": base64.StdEncoding.EncodeToString([]byte(raw)),
+					// Parts in the order sent, or null. The boundary is random, so bytes
+					// cannot be compared.
+					"multipart": parseMultipart(req.Header.Get("content-type"), raw),
 				})
 			case "counter":
 				counters[r.Path]++
@@ -195,7 +206,15 @@ func serve(t *testing.T, spec serverSpec) *httptest.Server {
 				}
 				ct := r.ContentType
 				var payload []byte
-				if len(r.Body) > 0 {
+				if r.BodyBase64 != "" {
+					var err error
+					if payload, err = base64.StdEncoding.DecodeString(r.BodyBase64); err != nil {
+						t.Errorf("%s: bodyBase64: %v", r.Path, err)
+					}
+					if ct == "" {
+						ct = "application/octet-stream"
+					}
+				} else if len(r.Body) > 0 {
 					if r.ContentType == "" && json.Valid(r.Body) && strings.HasPrefix(strings.TrimSpace(string(r.Body)), "{") {
 						payload = r.Body
 						ct = "application/json"
@@ -314,9 +333,42 @@ func runFixture(t *testing.T, f fixture) (bool, string) {
 func deepEqual(a, b any) bool { return canonical(a) == canonical(b) }
 
 func canonical(v any) string {
+	// Bytes are written as {"$bytes": "<base64>"}, to tell them from a base64 string.
+	if data, ok := v.([]byte); ok {
+		v = map[string]any{"$bytes": base64.StdEncoding.EncodeToString(data)}
+	}
 	b, err := json.Marshal(v)
 	if err != nil {
 		return fmt.Sprint(v)
 	}
 	return string(b)
+}
+
+func parseMultipart(contentType, raw string) any {
+	mediaType, params, err := mime.ParseMediaType(contentType)
+	if err != nil || mediaType != "multipart/form-data" {
+		return nil
+	}
+	parts := []any{}
+	r := multipart.NewReader(strings.NewReader(raw), params["boundary"])
+	for {
+		part, err := r.NextRawPart()
+		if err != nil {
+			if err != io.EOF {
+				parts = append(parts, map[string]any{"error": err.Error()})
+			}
+			return parts
+		}
+		data, _ := io.ReadAll(part)
+		if part.FileName() == "" {
+			parts = append(parts, map[string]any{"name": part.FormName(), "text": string(data)})
+			continue
+		}
+		parts = append(parts, map[string]any{
+			"name":         part.FormName(),
+			"filename":     part.FileName(),
+			"content_type": part.Header.Get("content-type"),
+			"base64":       base64.StdEncoding.EncodeToString(data),
+		})
+	}
 }

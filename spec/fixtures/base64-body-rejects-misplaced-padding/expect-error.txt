@@ -1,0 +1,1 @@
+body.transform must evaluate to a base64 string when body.type is "binary_from_base64"

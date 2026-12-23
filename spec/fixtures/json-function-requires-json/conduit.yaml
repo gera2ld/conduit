@@ -1,0 +1,6 @@
+name: json_function_requires_json
+steps:
+  - id: s
+    url: '"{{base_url}}/text"'
+output_transform: |
+  $conduit_json("s")

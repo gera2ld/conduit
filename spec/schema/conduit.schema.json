@@ -4,7 +4,8 @@
   "title": "Conduit",
   "description": "A declarative composition of HTTP API calls, evaluated as a single async function. Prose reference: docs/syntax.md. Published to the npm package root as conduit.schema.json; the canonical source is spec/schema/conduit.schema.json in the repository.",
   "type": "object",
-  "required": ["name", "steps", "output_transform"],
+  "required": ["name", "steps"],
+  "oneOf": [{ "required": ["output"] }, { "required": ["output_transform"] }],
   "additionalProperties": false,
   "properties": {
     "$schema": {
@@ -24,18 +25,38 @@
       "description": "JSON Schema validating the input before any step runs. Omitted, non-object, or uncompilable schemas are skipped without failing the run."
     },
     "output_schema": {
-      "description": "JSON Schema validating the result of output_transform. Same leniency as input_schema."
+      "description": "JSON Schema validating the value of output.transform. Same leniency as input_schema."
     },
     "steps": {
       "type": "array",
       "minItems": 1,
-      "description": "HTTP requests to run. Independent steps run concurrently; `needs` both orders a step and exposes another step's response to it.",
+      "description": "HTTP requests to run. Independent steps run concurrently; a step waits for the steps whose responses it reads, and for those in `needs`.",
       "items": { "$ref": "#/$defs/step" }
+    },
+    "output": {
+      "type": "object",
+      "required": ["transform"],
+      "additionalProperties": false,
+      "description": "What the run returns. Same shape as a step's body.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["json", "text", "binary_from_base64"],
+          "default": "json",
+          "description": "`json` returns the value of transform as is. `text` requires a string. `binary_from_base64` requires a base64 string and returns the bytes it stands for."
+        },
+        "transform": {
+          "type": "string",
+          "minLength": 1,
+          "description": "JSONata expression producing the final output, evaluated once every step has completed."
+        }
+      }
     },
     "output_transform": {
       "type": "string",
       "minLength": 1,
-      "description": "JSONata expression producing the final output, evaluated once every step has completed."
+      "deprecated": true,
+      "description": "Deprecated: use output. The same as a `json` output with this transform."
     }
   },
   "$comment": "Two rules cannot be expressed in JSON Schema and are enforced only at parse time: duplicate step `id`s are rejected, and a `needs` entry naming a step that does not exist is rejected. A dependency cycle is also not detectable here — it surfaces at run time as `Cycle detected in conduit steps`.",
@@ -44,11 +65,12 @@
       "type": "object",
       "$comment": "Deliberately NOT additionalProperties:false. The runtime silently ignores unknown step keys, so a typo here fails quietly rather than loudly. Contrast with the top level, which rejects unknown keys.",
       "required": ["id", "url"],
+      "not": { "required": ["body", "body_transform"] },
       "properties": {
         "id": {
           "type": "string",
           "minLength": 1,
-          "description": "Unique step id. This step's parsed response is exposed as steps.<id> to later steps and to output_transform."
+          "description": "Unique step id. Other steps and output read this step's response with $conduit_json(id), $conduit_text(id), $conduit_base64(id) and $conduit_headers(id). The older steps.<id> is deprecated."
         },
         "url": {
           "type": "string",
@@ -70,14 +92,34 @@
           "type": "string",
           "description": "JSONata expression evaluating to the query parameter object. REPLACES any query string already present in url. Array values serialize as repeated `key[]=` parameters."
         },
+        "body": {
+          "type": "object",
+          "required": ["transform"],
+          "additionalProperties": false,
+          "description": "Request body. Ignored on GET.",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": ["json", "form", "text", "binary_from_base64"],
+              "default": "json",
+              "description": "How the value of transform is encoded. `json` serializes any value. `form` takes an object whose values are scalars, files written as { \"base64\": ..., \"filename\"?: ..., \"content_type\"?: ... }, or arrays of them; it is sent URL-encoded, or as multipart/form-data if it has a file. `text` sends a string verbatim. `binary_from_base64` takes a base64 string and sends the bytes it stands for. For all but `json` and multipart forms, a content-type header set by the step or the caller wins over the default."
+            },
+            "transform": {
+              "type": "string",
+              "minLength": 1,
+              "description": "JSONata expression evaluating to the request body. One yielding undefined sends no body."
+            }
+          }
+        },
         "body_transform": {
           "type": "string",
-          "description": "JSONata expression evaluating to the request body. Ignored on GET. Serialized as JSON with content-type: application/json; an expression yielding undefined sends no body."
+          "deprecated": true,
+          "description": "Deprecated: use body. The same as a `json` body with this transform."
         },
         "needs": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "Ids of steps this one depends on. May name a step declared later in the file. A step reading steps.<other> MUST list <other> here, or it reads undefined."
+          "description": "Optional. Ids of steps to wait for without reading their responses; $conduit_json(id) and the like already wait. May name a step declared later in the file. The deprecated steps.<id> does not wait, so it is undefined unless listed here."
         },
         "cache_ttl": {
           "type": "number",

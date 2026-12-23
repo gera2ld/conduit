@@ -40,10 +40,10 @@ steps:
   - id: user
     url: '"https://jsonplaceholder.typicode.com/users/" & $string(input.user_id)'
   - id: posts
-    needs: [user]
     url: '"https://jsonplaceholder.typicode.com/posts"'
-    query_transform: '{ "userId": steps.user.id }'
-output_transform: '{ "name": steps.user.name, "titles": steps.posts.title[] }'
+    query_transform: '{ "userId": $conduit_json("user").id }'
+output:
+  transform: '{ "name": $conduit_json("user").name, "titles": $conduit_json("posts").title[] }'
 `))
 	if err != nil {
 		panic(err)
@@ -64,7 +64,7 @@ output_transform: '{ "name": steps.user.name, "titles": steps.posts.title[] }'
 ```
 
 `Parse` takes the definition source; `Run` executes it against an input and returns
-whatever `output_transform` produced. A definition can be a local file, a remote URL,
+whatever `output` produced. A definition can be a local file, a remote URL,
 or anything that yields YAML or JSON bytes.
 
 ### Options
@@ -99,9 +99,8 @@ surprising enough to be worth stating outright.
 
 - **Unknown step keys are silently ignored; unknown top-level keys are an error.** A
   typo inside a step (`cacheTTL: 300`) fails quietly. One at the top level fails loudly.
-- **`needs` is required for data flow, not just ordering.** Steps in the same wave run
-  concurrently, so a step reading `steps.other` without listing `other` in `needs` sees
-  nothing.
+- **Reading a response waits for its step.** `needs` is only for a step that must follow
+  another without reading its response.
 - **A regex pattern must be a literal** — `$replace(s, /[0-9]/, "")`, not
   `$replace(s, "[0-9]", "")`. The quoted form matches the string literally and silently
   does nothing.

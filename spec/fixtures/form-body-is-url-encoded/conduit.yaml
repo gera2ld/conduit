@@ -1,0 +1,10 @@
+name: form_body
+steps:
+  - id: s
+    method: POST
+    url: '"{{base_url}}/echo"'
+    body:
+      type: form
+      transform: '{ "name": "a b&c", "n": 1, "ok": true, "tag": ["x", "y"], "none": null }'
+output:
+  transform: '{ "body": steps.s.body, "ct": $lookup(steps.s.headers, "content-type") }'

@@ -1,0 +1,6 @@
+name: response_function_only_decodes_when_called
+steps:
+  - id: s
+    url: '"{{base_url}}/text"'
+output_transform: |
+  false ? $conduit_json("s") : $conduit_text("s")

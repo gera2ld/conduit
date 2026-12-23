@@ -29,6 +29,8 @@ export interface Route {
   contentType?: string;
   /** Body for a `static` route: an object is sent as JSON, a string verbatim. */
   body?: unknown;
+  /** Raw bytes for a `static` route, base64-encoded. Takes precedence over `body`. */
+  bodyBase64?: string;
   /** Artificially delay a response, for timeout cases. */
   delayMs?: number;
 }
@@ -163,6 +165,12 @@ function staticHandler(route: Route): Handler {
   return async () => {
     if (route.delayMs) await Bun.sleep(route.delayMs);
     const status = route.status ?? 200;
+    if (route.bodyBase64 !== undefined) {
+      return new Response(Buffer.from(route.bodyBase64, "base64"), {
+        status,
+        headers: { "content-type": route.contentType ?? "application/octet-stream" },
+      });
+    }
     const isText = typeof route.body === "string";
     if (route.body === undefined) return new Response(null, { status });
     return new Response(isText ? (route.body as string) : JSON.stringify(route.body), {
@@ -195,7 +203,8 @@ function echoHandler(): Handler {
       headers[k] = v;
     });
     let body: unknown;
-    const text = await req.text();
+    const raw = Buffer.from(await req.arrayBuffer());
+    const text = raw.toString("utf8");
     if (text) {
       try {
         body = JSON.parse(text);
@@ -203,6 +212,9 @@ function echoHandler(): Handler {
         body = text;
       }
     }
+    const multipart = headers["content-type"]?.startsWith("multipart/")
+      ? await parseMultipart(new Response(raw, { headers: req.headers }))
+      : null;
     return jsonBody({
       method: req.method,
       path: url.pathname,
@@ -216,8 +228,30 @@ function echoHandler(): Handler {
       ),
       headers,
       body: body ?? null,
+      // The exact bytes, since decoding a binary body as text is lossy.
+      body_base64: raw.toString("base64"),
+      // Parts in the order sent, or null. The boundary is random, so bytes cannot be compared.
+      multipart,
     });
   };
+}
+
+async function parseMultipart(res: Response): Promise<unknown[]> {
+  const parts: unknown[] = [];
+  for (const [name, value] of (await res.formData()).entries()) {
+    const file = value as unknown as string | File;
+    parts.push(
+      typeof file === "string"
+        ? { name, text: file }
+        : {
+            name,
+            filename: file.name,
+            content_type: file.type,
+            base64: Buffer.from(await file.arrayBuffer()).toString("base64"),
+          },
+    );
+  }
+  return parts;
 }
 
 export interface RunningServer {
@@ -252,6 +286,10 @@ export function serve(spec: ServerSpec): RunningServer {
 
 /** Stable stringify so key order never decides a comparison. */
 function canonical(value: unknown): string {
+  // Bytes are written as { "$bytes": "<base64>" }, to tell them from a base64 string.
+  if (value instanceof Uint8Array) {
+    return canonical({ $bytes: Buffer.from(value).toString("base64") });
+  }
   if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "undefined";
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
   const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) =>

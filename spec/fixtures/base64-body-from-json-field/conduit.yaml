@@ -1,0 +1,12 @@
+name: base64_body_from_json_field
+steps:
+  - id: a
+    url: '"{{base_url}}/json"'
+  - id: b
+    method: POST
+    url: '"{{base_url}}/echo"'
+    body:
+      type: binary_from_base64
+      transform: '$conduit_json("a").data'
+output:
+  transform: '{ "sent": $conduit_json("b").body_base64, "ct": $lookup($conduit_json("b").headers, "content-type") }'

@@ -1,0 +1,7 @@
+name: base64_output_returns_bytes
+steps:
+  - id: a
+    url: '"{{base_url}}/file"'
+output:
+  type: binary_from_base64
+  transform: '$conduit_base64("a")'

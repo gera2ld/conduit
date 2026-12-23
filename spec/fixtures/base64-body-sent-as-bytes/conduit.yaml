@@ -1,0 +1,14 @@
+name: base64_body_sent_as_bytes
+steps:
+  - id: a
+    url: '"{{base_url}}/file"'
+  - id: b
+    method: POST
+    url: '"{{base_url}}/echo"'
+    headers:
+      content-type: '$lookup($conduit_headers("a"), "content-type")'
+    body:
+      type: binary_from_base64
+      transform: '$conduit_base64("a")'
+output:
+  transform: '{ "sent": $conduit_json("b").body_base64, "ct": $lookup($conduit_json("b").headers, "content-type") }'

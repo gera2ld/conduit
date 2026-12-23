@@ -120,6 +120,27 @@ func TestSchemaAsymmetry(t *testing.T) {
 		}
 	})
 
+	for _, field := range []string{"body: { type: binary, transform: x }", "body: { type: text }", "body: { typ: text, transform: x }", "body: { transform: x }\n    body_transform: x"} {
+		t.Run(field+" is rejected", func(t *testing.T) {
+			_, err := Parse([]byte(
+				"name: x\nsteps:\n  - id: s\n    url: u\n    " + field + "\noutput_transform: '1'\n"))
+			if err == nil {
+				t.Fatalf("expected %s to be rejected", field)
+			}
+		})
+	}
+
+	for _, field := range []string{
+		"output: { type: form, transform: x }", "output: { type: text }",
+		"output: { typ: text, transform: x }", "output: { transform: x }\noutput_transform: x",
+	} {
+		t.Run(field+" is rejected", func(t *testing.T) {
+			if _, err := Parse([]byte("name: x\nsteps:\n  - id: s\n    url: u\n" + field + "\n")); err == nil {
+				t.Fatal("expected an error")
+			}
+		})
+	}
+
 	t.Run("negative cache_ttl is rejected", func(t *testing.T) {
 		if _, err := Parse([]byte(
 			"name: x\nsteps:\n  - id: s\n    url: u\n    cache_ttl: -5\noutput_transform: '1'\n")); err == nil {
@@ -128,29 +149,26 @@ func TestSchemaAsymmetry(t *testing.T) {
 	})
 }
 
-// TestWaveOrdering checks the concurrency grouping the format promises.
-func TestWaveOrdering(t *testing.T) {
+// TestResolveNeeds checks that needs are followed through other steps.
+func TestResolveNeeds(t *testing.T) {
 	def, err := Parse([]byte(
 		"name: x\nsteps:\n" +
+			"  - id: c\n    url: u\n    needs: [b]\n" +
+			"  - id: b\n    url: u\n    needs: [a]\n" +
 			"  - id: a\n    url: u\n" +
-			"  - id: b\n    url: u\n" +
-			"  - id: c\n    url: u\n    needs: [a, b]\n" +
 			"output_transform: '1'\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	waves, err := def.Waves()
+	needs, err := def.resolveNeeds()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(waves) != 2 {
-		t.Fatalf("expected 2 waves, got %d", len(waves))
+	if got := needs["c"]; len(got) != 2 || !got["a"] || !got["b"] {
+		t.Fatalf("c should need a and b, got %v", got)
 	}
-	if got := waves[0].stepIDs(); len(got) != 2 || got[0] != "a" || got[1] != "b" {
-		t.Fatalf("wave 0 should be [a b], got %v", got)
-	}
-	if got := waves[1].stepIDs(); len(got) != 1 || got[0] != "c" {
-		t.Fatalf("wave 1 should be [c], got %v", got)
+	if got := needs["a"]; len(got) != 0 {
+		t.Fatalf("a should need nothing, got %v", got)
 	}
 }
 
@@ -164,7 +182,7 @@ func TestCycleDetection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a cycle must parse, got %v", err)
 	}
-	if _, err := def.Waves(); err == nil {
+	if _, err := def.resolveNeeds(); err == nil {
 		t.Fatal("expected a cycle error")
 	} else if !strings.Contains(err.Error(), "Cycle detected in conduit steps") {
 		t.Fatalf("unexpected error: %v", err)

@@ -1,0 +1,11 @@
+name: shared_request_does_not_block_its_reader
+steps:
+  - id: b
+    url: '"{{base_url}}/hits"'
+    cache_ttl: 60
+    headers:
+      x-v: '$conduit_text("a")'
+  - id: a
+    url: '"{{base_url}}/hits"'
+    cache_ttl: 60
+output_transform: '{ "a": $conduit_json("a").hits, "b": $conduit_json("b").hits }'

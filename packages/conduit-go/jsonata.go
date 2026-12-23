@@ -24,14 +24,21 @@ func statusText(res *http.Response) string {
 	return s
 }
 
+// evalScope is what an expression can see: the context holding input, steps and env,
+// and the injected functions.
+type evalScope struct {
+	ctx       map[string]any
+	functions *gnata.CustomEnvironment
+}
+
 // evalExpr compiles and evaluates a JSONata expression against the run context.
 // Compiled expressions are cached, mirroring the reference implementation.
-func evalExpr(src string, ctx map[string]any) (any, error) {
+func evalExpr(src string, scope evalScope) (any, error) {
 	expr, err := compile(src)
 	if err != nil {
 		return nil, err
 	}
-	v, err := expr.Eval(context.Background(), ctx)
+	v, err := expr.EvalWithCustomEnvironmentAndVars(context.Background(), scope.ctx, scope.functions, nil)
 	if err != nil {
 		return nil, err
 	}

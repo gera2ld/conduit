@@ -1,0 +1,6 @@
+{
+  "routes": [
+    { "path": "/a", "body": { "v": 1 } },
+    { "path": "/echo", "kind": "echo" }
+  ]
+}

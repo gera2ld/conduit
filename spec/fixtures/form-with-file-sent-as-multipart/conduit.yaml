@@ -1,0 +1,21 @@
+name: form_with_file_sent_as_multipart
+steps:
+  - id: image
+    url: '"{{base_url}}/file"'
+  - id: s
+    method: POST
+    url: '"{{base_url}}/echo"'
+    body:
+      type: form
+      transform: |
+        {
+          "title": "Café\nmenu",
+          "count": 3,
+          "photo": {
+            "base64": $conduit_base64("image"),
+            "filename": "photo.png",
+            "content_type": $lookup($conduit_headers("image"), "content-type")
+          }
+        }
+output:
+  transform: '$conduit_json("s").multipart'

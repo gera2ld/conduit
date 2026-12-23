@@ -21,16 +21,16 @@ steps:
         - name
 
   - id: posts
-    needs: [user]
     url: '"https://jsonplaceholder.typicode.com/posts"'
     method: GET
     query_transform: '{ "userId": input.user_id }'
     output_schema:
       type: array
 
-output_transform: |
-  {
-    "user": steps.user.name,
-    "email": steps.user.email,
-    "post_titles": steps.posts.title
-  }
+output:
+  transform: |
+    {
+      "user": $conduit_json("user").name,
+      "email": $conduit_json("user").email,
+      "post_titles": $conduit_json("posts").title
+    }

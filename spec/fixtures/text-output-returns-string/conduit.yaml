@@ -1,0 +1,7 @@
+name: text_output_returns_string
+steps:
+  - id: a
+    url: '"{{base_url}}/json"'
+output:
+  type: text
+  transform: '$conduit_text("a")'

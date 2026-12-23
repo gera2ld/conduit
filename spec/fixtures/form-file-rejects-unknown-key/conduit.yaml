@@ -1,0 +1,11 @@
+name: form_file_rejects_unknown_key
+steps:
+  - id: s
+    method: POST
+    url: '"{{base_url}}/echo"'
+    body:
+      type: form
+      transform: |
+        { "a": { "base64": "AA==", "name": "x" } }
+output:
+  transform: '$conduit_json("s").multipart'

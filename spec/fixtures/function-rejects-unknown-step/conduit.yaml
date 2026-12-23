@@ -1,0 +1,5 @@
+name: function_rejects_unknown_step
+steps:
+  - id: a
+    url: '"{{base_url}}/json"'
+output_transform: '$conduit_json("typo")'

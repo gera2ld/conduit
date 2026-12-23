@@ -1,0 +1,10 @@
+name: base64_body_rejects_invalid_characters
+steps:
+  - id: b
+    method: POST
+    url: '"{{base_url}}/echo"'
+    body:
+      type: binary_from_base64
+      transform: '"not base64!"'
+output:
+  transform: '1'

@@ -41,23 +41,24 @@ steps:
       required: [id, name]
 
   - id: posts
-    needs: [user]
     url: '"https://jsonplaceholder.typicode.com/posts"'
-    query_transform: '{ "userId": steps.user.id, "_limit": $number(input.limit ?? 3) }'
+    query_transform: '{ "userId": $conduit_json("user").id, "_limit": $number(input.limit ?? 3) }'
     output_schema:
       type: array
 
-output_transform: |
-  {
-    "user_name": steps.user.name,
-    "post_ids": steps.posts.id[],
-    "post_titles": steps.posts.title[]
-  }
+output:
+  transform: |
+    {
+      "user_name": $conduit_json("user").name,
+      "post_ids": $conduit_json("posts").id[],
+      "post_titles": $conduit_json("posts").title[]
+    }
 ```
 
-The shape to notice: each step names an `id`, requests a `url`, and — when it depends on
-an earlier step — lists that step in `needs`. The final `output_transform` assembles
-whatever shape the caller needs from the responses collected in `steps`.
+The shape to notice: each step names an `id`, requests a `url`, and reads
+earlier responses by step `id`. The final `output` assembles
+whatever shape the caller needs from the responses, read with
+`$conduit_json`.
 
 ---
 
@@ -66,37 +67,51 @@ whatever shape the caller needs from the responses collected in `steps`.
 A run proceeds in a fixed order:
 
 1. The input is validated against `input_schema`, if present.
-2. Steps are grouped into **waves** by their `needs` dependencies.
-3. Each wave runs its steps **concurrently**; the next wave starts once the current one
-   finishes.
+2. All steps start at once. Each one waits for the steps it reads or lists in `needs`,
+   then sends its request.
+3. If a step fails, the run fails and no further requests are sent.
 4. Each response is validated against that step's `output_schema`, if present.
-5. `output_transform` runs against the fully populated context.
+5. `output.transform` runs against the fully populated context.
 6. The result is validated against the top-level `output_schema`, if present.
 
 ### The context object
 
 Every expression in a definition — `url`, `headers`, `query_transform`,
-`body_transform`, and `output_transform` — is a [JSONata](https://jsonata.org) expression
+`body.transform`, and `output.transform` — is a [JSONata](https://jsonata.org) expression
 evaluated against the same context object:
 
-| Binding | Value                                                         |
-| ------- | ------------------------------------------------------------- |
-| `input` | The caller's input, exactly as supplied                       |
-| `steps` | `{ <stepId>: <parsed response> }` for every step already done |
-| `env`   | Environment variables; `process.env` by default               |
+| Binding | Value                                                                                       |
+| ------- | ------------------------------------------------------------------------------------------- |
+| `input` | The caller's input, exactly as supplied                                                     |
+| `steps` | Deprecated: `{ <stepId>: <response> }`; see [Migrating from `steps`](#migrating-from-steps) |
+| `env`   | Environment variables; `process.env` by default                                             |
 
-`steps` grows as the run proceeds. A step in wave _N_ sees every step from waves before
-it and nothing from its own wave.
-
-> **`needs` is not just ordering.** Steps in the same wave run at the same time and
-> cannot see each other's results. If a step reads `steps.other`, it must list `other`
-> in `needs` — otherwise it reads `undefined` and the failure is silent.
+Responses are read with functions that take a step's `id`, such as
+`$conduit_json("user")`; see [Reading responses](#reading-responses). Reading a response
+waits for that step to finish, so the order of steps in the file does not matter.
 
 ### Ordering and cycles
 
-`needs` may reference a step defined **later** in the file; the writer sorts
-topologically regardless of declaration order. A dependency cycle is not caught when the
-definition is parsed — it surfaces as `Cycle detected in conduit steps` at run time.
+A step depends on every step it reads, and on every step in its `needs`. **`needs` is
+optional**: use it when a step must come after another but does not read its response, such
+as fetching a list after adding to it:
+
+```yaml
+- id: add
+  method: POST
+  url: '"https://api.example.com/items"'
+  body:
+    transform: '{ "name": input.name }'
+
+- id: list
+  needs: [add]
+  url: '"https://api.example.com/items"'
+```
+
+A step that depends on itself, directly or through other steps, fails the run with
+`Cycle detected in conduit steps: a -> b -> a`. A cycle made of `needs` alone is found
+before any request is sent. One that involves reading a response is found when the
+expression runs, so unrelated steps may already have been sent.
 
 There is no dynamic fan-out. The step list is fixed when the definition is written, so
 per-item requests must be unrolled into individual steps or pushed into a single
@@ -106,15 +121,15 @@ endpoint that accepts a batch.
 
 ## Top-level fields
 
-| Field              | Required | Type        | Description                                         |
-| ------------------ | -------- | ----------- | --------------------------------------------------- |
-| `name`             | yes      | string      | Non-empty identifier, used in error messages        |
-| `steps`            | yes      | array       | At least one step (see [Step fields](#step-fields)) |
-| `output_transform` | yes      | string      | JSONata expression producing the final output       |
-| `description`      | no       | string      | Human-readable summary                              |
-| `input_schema`     | no       | JSON Schema | Validates the input before any step runs            |
-| `output_schema`    | no       | JSON Schema | Validates the result of `output_transform`          |
-| `$schema`          | no       | string      | Accepted for editor tooling; not used at runtime    |
+| Field           | Required | Type        | Description                                                                          |
+| --------------- | -------- | ----------- | ------------------------------------------------------------------------------------ |
+| `name`          | yes      | string      | Non-empty identifier, used in error messages                                         |
+| `steps`         | yes      | array       | At least one step (see [Step fields](#step-fields))                                  |
+| `output`        | yes      | object      | What the run returns: `{ type, transform }`; see [Body and output](#body-and-output) |
+| `description`   | no       | string      | Human-readable summary                                                               |
+| `input_schema`  | no       | JSON Schema | Validates the input before any step runs                                             |
+| `output_schema` | no       | JSON Schema | Validates the value of `output.transform`                                            |
+| `$schema`       | no       | string      | Accepted for editor tooling; not used at runtime                                     |
 
 Unknown top-level keys are a **parse error**, so a typo like `inputschema` fails loudly
 at load time.
@@ -123,17 +138,17 @@ at load time.
 
 ## Step fields
 
-| Field             | Required | Type             | Description                                                     |
-| ----------------- | -------- | ---------------- | --------------------------------------------------------------- |
-| `id`              | yes      | string           | Unique, non-empty; the key this response is filed under         |
-| `url`             | yes      | string           | JSONata expression evaluating to an absolute request URL        |
-| `method`          | no       | enum             | `GET` (default), `POST`, `PUT`, `PATCH`, `DELETE`               |
-| `headers`         | no       | map of strings   | Header name → JSONata expression (value is coerced to a string) |
-| `query_transform` | no       | string           | JSONata expression evaluating to the query parameter object     |
-| `body_transform`  | no       | string           | JSONata expression evaluating to the request body (non-`GET`)   |
-| `needs`           | no       | array of strings | Step ids this one depends on                                    |
-| `cache_ttl`       | no       | number ≥ 0       | `GET`-only response cache lifetime in seconds; `0` disables     |
-| `output_schema`   | no       | JSON Schema      | Validates this step's parsed response                           |
+| Field             | Required | Type             | Description                                                                              |
+| ----------------- | -------- | ---------------- | ---------------------------------------------------------------------------------------- |
+| `id`              | yes      | string           | Unique, non-empty; the key this response is filed under                                  |
+| `url`             | yes      | string           | JSONata expression evaluating to an absolute request URL                                 |
+| `method`          | no       | enum             | `GET` (default), `POST`, `PUT`, `PATCH`, `DELETE`                                        |
+| `headers`         | no       | map of strings   | Header name → JSONata expression (value is coerced to a string)                          |
+| `query_transform` | no       | string           | JSONata expression evaluating to the query parameter object                              |
+| `body`            | no       | object           | Request body (non-`GET`): `{ type, transform }`; see [Body and output](#body-and-output) |
+| `needs`           | no       | array of strings | Steps to wait for without reading them; see [Ordering](#ordering-and-cycles)             |
+| `cache_ttl`       | no       | number ≥ 0       | `GET`-only response cache lifetime in seconds; `0` disables                              |
+| `output_schema`   | no       | JSON Schema      | Validates this step's parsed response                                                    |
 
 Two rules about the step object are worth stating explicitly, because they fail
 differently from the top level:
@@ -141,7 +156,7 @@ differently from the top level:
 - **Duplicate `id`s are a parse error**, as is a `needs` entry pointing at a step that
   does not exist. Both are reported before the run starts.
 - **Unknown keys on a step are silently dropped.** Unlike the top level, a typo inside a
-  step is not caught — `cacheTTL: 300` or `body_trasform` is accepted and then ignored,
+  step is not caught — `cacheTTL: 300` or `query_trasform` is accepted and then ignored,
   so the step quietly runs without the behavior you intended. Check spelling.
 
 ---
@@ -162,11 +177,12 @@ Multi-line expressions read better as YAML literal blocks (`|`), which preserve
 indentation and newlines:
 
 ```yaml
-output_transform: |
-  {
-    "user_name": steps.user.name,
-    "orders": steps.orders.orders.id
-  }
+output:
+  transform: |
+    {
+      "user_name": $conduit_json("user").name,
+      "orders": $conduit_json("orders").orders.id
+    }
 ```
 
 ### Object keys must be quoted
@@ -180,29 +196,29 @@ literal name. An unresolvable reference makes the whole pair vanish:
 ```
 
 Quote every key you write. The same applies to output objects, so an unquoted key in
-`output_transform` produces an object that is missing that field rather than an error.
+`output.transform` produces an object that is missing that field rather than an error.
 
 ### Filtering and reshaping
 
 `[]` filters a sequence, and `.field` projects a field out of every element:
 
 ```jsonata
-steps.orders.orders[price > 100]        // the orders over 100
-steps.orders.orders[price > 100].id     // their ids
+$conduit_json("orders").orders[price > 100]        // the orders over 100
+$conduit_json("orders").orders[price > 100].id     // their ids
 ```
 
 To build a **new** object per element, map over a bound variable with `$map`. Bind each
 element to `$o` and reference its fields through it:
 
 ```jsonata
-$map(steps.orders.orders, function($o) { { "id": $o.id, "total": $o.price * $o.qty } })
+$map($conduit_json("orders").orders, function($o) { { "id": $o.id, "total": $o.price * $o.qty } })
 ```
 
 Two traps here, both of which fail quietly rather than raising an error:
 
-- **A bare `{ ... }` does not map.** `steps.orders.orders{ "id": id }` evaluates to a
+- **A bare `{ ... }` does not map.** `$conduit_json("orders").orders{ "id": id }` evaluates to a
   single object with array values — `{"id": ["o1","o2","o3"]}` — not the list of objects
-  you expected. A leading `.` (`steps.orders.orders.{ "id": id }`) maps correctly, and so
+  you expected. A leading `.` (`$conduit_json("orders").orders.{ "id": id }`) maps correctly, and so
   does `$map`.
 - **Fields must be read from the bound variable.** Inside a `{}` constructor, a bare
   `price * qty` resolves against the whole context rather than the current element, so
@@ -218,8 +234,8 @@ several do. The same expression therefore returns `"o1"` against one match and
 Append `[]` to force an array, whatever the match count:
 
 ```jsonata
-steps.orders.orders[price > 100].id     // "o1" or ["o1","o3"] — avoid
-steps.orders.orders[price > 100].id[]   // always an array
+$conduit_json("orders").orders[price > 100].id     // "o1" or ["o1","o3"] — avoid
+$conduit_json("orders").orders[price > 100].id[]   // always an array
 ```
 
 ### Reading input defensively
@@ -262,9 +278,9 @@ dot nor bracket notation can reach them, and neither errors: they quietly yield 
 enclosing object. Use `$lookup()`:
 
 ```jsonata
-steps.r.headers.x-api-key              // undefined
-steps.r.headers["x-api-key"]           // the whole headers object — not what you meant
-$lookup(steps.r.headers, "x-api-key")  // correct
+$conduit_json("r").headers.x-api-key              // undefined
+$conduit_json("r").headers["x-api-key"]           // the whole headers object — not what you meant
+$lookup($conduit_json("r").headers, "x-api-key")  // correct
 ```
 
 This bites hardest in the `echo` fixture of the [conformance corpus](../spec/README.md),
@@ -318,11 +334,11 @@ Failures that _do_ occur are reported with the conduit or step that produced the
 | ------------------------------------------- | ------------------------------------ |
 | `Conduit "<name>" input ...`                | Input failed `input_schema`          |
 | `Step "<id>" output validation failed: ...` | Response failed its schema           |
-| `Conduit "<name>" output ...`               | `output_transform` failed its schema |
+| `Conduit "<name>" output ...`               | `output.transform` failed its schema |
 
-A step's `output_schema` sees the **parsed** response body — the same value later steps
-and `output_transform` receive — so a schema written against the shape you expect is
-also a useful check on an upstream API's behavior.
+A step's `output_schema` sees the response body parsed as JSON, or as text if it does not
+parse, so a schema written against the shape you expect is also a useful check on an
+upstream API's behavior.
 
 ---
 
@@ -337,8 +353,8 @@ no caching.
 - **Headers are not part of the key.** A cached entry will be served to a request
   carrying different credentials, so do not set `cache_ttl` on a URL whose response varies
   by auth. A response cached under one user's token can otherwise be handed to another.
-- Identical `GET`s in the same run are deduplicated, including parallel steps in one
-  wave — the second caller awaits the first request instead of issuing its own. Runs
+- Identical `GET`s in the same run are deduplicated, including steps running in
+  parallel — the second caller awaits the first request instead of issuing its own. Runs
   sharing a cache share this too, so concurrent runs against a cold cache fetch once.
 - Failures are never cached, and an entry that has expired is refetched on next access.
 - Entries live in a `Map` you own, so they can be shared across runs or discarded with
@@ -369,10 +385,9 @@ Put every parameter in one place or the other, not both.
 **Array parameters repeat the key.** `{ "tag": ["a","b"] }` serializes as
 `tag[]=a&tag[]=b`.
 
-**Bodies apply to non-`GET` requests only.** `body_transform` is ignored on a `GET`. On
-other methods, when it evaluates to a value the request sends it as JSON with a
-`content-type: application/json` header; an expression yielding `undefined` sends no
-body. A `GET` that needs parameters wants `query_transform` instead.
+**Bodies apply to non-`GET` requests only.** `body` is ignored on a `GET`. On other
+methods, a transform yielding `undefined` sends no body. A `GET` that needs parameters
+wants `query_transform` instead.
 
 **Each request times out after 10 seconds.** There is no per-step timeout field.
 
@@ -387,9 +402,9 @@ await executeConduit(def, input, { headers: { "Accept-Language": "fr-FR" } });
 They are defaults, not overrides: a step's own `headers` still win, which is what lets
 a definition send credentials the caller does not know about.
 
-**Responses are parsed as JSON when possible, and kept as text otherwise.** A
-non-JSON body reaches transforms as a string, so a step returning HTML or plain text is
-usable — just not with field access.
+**Responses are decoded by the expression that reads them.** Use `$conduit_json`,
+`$conduit_text` or `$conduit_base64`; see [Reading responses](#reading-responses). The
+response's own `content-type` is not consulted.
 
 **A non-2xx status fails the step.** The error names the step, method, and URL:
 
@@ -397,26 +412,194 @@ usable — just not with field access.
 Step "user" failed (GET https://api.example.com/users/): Not Found
 ```
 
+### Body and output
+
+A step's `body` and the top-level `output` have the same shape:
+
+| Field       | Required | Description                                     |
+| ----------- | -------- | ----------------------------------------------- |
+| `transform` | yes      | JSONata expression producing the value          |
+| `type`      | no       | What to make of that value: `json` unless given |
+
+Unknown keys in either are a parse error. The types mean the same in both places:
+
+| `type`               | `transform` must yield         | A `body` sends                  | An `output` returns                        |
+| -------------------- | ------------------------------ | ------------------------------- | ------------------------------------------ |
+| `json` (default)     | any value                      | JSON                            | the value                                  |
+| `text`               | a string                       | the string verbatim, as UTF-8   | the string                                 |
+| `binary_from_base64` | a base64 string                | the bytes it stands for         | `Uint8Array` in TypeScript, `[]byte` in Go |
+| `form`               | an object; see [Forms](#forms) | URL-encoded or multipart fields | not allowed                                |
+
+For example, this uploads a downloaded image and also returns it:
+
+```yaml
+steps:
+  - id: image
+    url: input.image_url
+  - id: upload
+    method: PUT
+    url: '"https://api.example.com/avatar"'
+    body:
+      type: binary_from_base64
+      transform: '$conduit_base64("image")'
+
+output:
+  type: binary_from_base64
+  transform: '$conduit_base64("image")'
+```
+
+The CLI prints a `json` output formatted, and writes the other two as they are, so
+`conduit run image.yaml > image.png` works. The top-level `output_schema` checks the value
+of `output.transform`, before base64 is decoded.
+
+`body_transform` and `output_transform` are **deprecated** shorthand for a `json` body and
+output. `output_transform: X` means the same as `output: { transform: X }`. Setting both
+forms is a parse error.
+
+### Body content types
+
+| `body.type`          | Default `content-type`                                                   |
+| -------------------- | ------------------------------------------------------------------------ |
+| `json`               | `application/json`                                                       |
+| `form`               | `application/x-www-form-urlencoded`, or `multipart/form-data` with files |
+| `text`               | `text/plain; charset=utf-8`                                              |
+| `binary_from_base64` | `application/octet-stream`                                               |
+
+A value of the wrong shape fails the step before anything is sent.
+
+For all but `json` and multipart forms, a `content-type` header set by the step or the
+caller wins over the default, so XML is a `text` body with its own header:
+
+```yaml
+- id: submit
+  method: POST
+  url: '"https://api.example.com/orders"'
+  headers:
+    content-type: '"application/xml"'
+  body:
+    type: text
+    transform: '"<order id=\"" & input.id & "\"/>"'
+```
+
+### Forms
+
+Each value in a `form` is a scalar, a file, or an array of them. A **file** is an object with
+a `base64` key:
+
+```yaml
+body:
+  type: form
+  transform: |
+    {
+      "title": input.title,
+      "photo": {
+        "base64": $conduit_base64("image"),
+        "filename": "photo.png",
+        "content_type": "image/png"
+      }
+    }
+```
+
+`filename` defaults to `file`, and `content_type` to `application/octet-stream`. Any other
+key in a file, or an object without `base64`, is an error.
+
+The form is sent as `multipart/form-data` if it has at least one file, and URL-encoded
+otherwise. Either way fields are sorted by name, `null` becomes an empty value, and an array
+repeats the key as `tag[]`, as in `query_transform`.
+
+### Binary data
+
+Expressions only ever see text and JSON, so binary data is a base64 string inside them and
+bytes outside: `$conduit_base64(id)` reads a response as base64, and a `binary_from_base64` body or
+[output](#body-and-output) turns it back into bytes. A base64 string from anywhere else works
+the same way, such as a file inside a JSON response:
+
+```yaml
+body:
+  type: binary_from_base64
+  transform: '$conduit_json("export").file_base64'
+```
+
+To send the base64 text itself, use a `text` body, or put it in a `json` one. Decoding
+takes the standard alphabet without line breaks; padding is optional.
+
+### Reading responses
+
+These functions are available in every expression. Each takes a step's `id` and decodes
+its response the way you choose:
+
+| Function               | Returns                                                     |
+| ---------------------- | ----------------------------------------------------------- |
+| `$conduit_text(id)`    | The body as text, never parsed: `123` is the string `"123"` |
+| `$conduit_json(id)`    | The parsed body; fails if it is not JSON, or is empty       |
+| `$conduit_base64(id)`  | The body's bytes as a base64 string                         |
+| `$conduit_headers(id)` | The response headers, under lowercase names                 |
+
+This downloads an image and uploads it elsewhere:
+
+```yaml
+steps:
+  - id: image
+    url: input.image_url
+
+  - id: upload
+    method: PUT
+    url: '"https://api.example.com/avatar"'
+    headers:
+      content-type: '$lookup($conduit_headers("image"), "content-type")'
+    body:
+      type: binary_from_base64
+      transform: '$conduit_base64("image")'
+```
+
+- **Nothing is decoded until a function is called**, and the result is kept for the rest
+  of the run, so a large body is never encoded unless an expression asks for it.
+- **Reading a response waits for its step.** There is no need to list the step in `needs`.
+  A step that does not exist is an error.
+- **`output_schema` checks the body as JSON when it parses, and as text otherwise**,
+  whichever function reads it later.
+- **Keep the parentheses.** As with any JSONata function, `$conduit_text` on its own is
+  not an error: it tends to become a missing or empty value.
+- **`$conduit_base64` is not `$base64encode`.** The built-in works on a string that has
+  already been decoded, which corrupts binary data.
+
+### Migrating from `steps`
+
+`steps.<id>` is **deprecated**. It still works, but new definitions should use the
+functions above. It holds the body parsed as JSON when possible and as text otherwise, so
+its type depends on what the server happened to send, and it does not wait: it
+is silently `undefined` for a step that is not in `needs`, directly or through another step.
+
+| Before                   | After                            |
+| ------------------------ | -------------------------------- |
+| `steps.user.name`        | `$conduit_json("user").name`     |
+| `steps.page` (HTML, CSV) | `$conduit_text("page")`          |
+| `steps.posts.title[]`    | `$conduit_json("posts").title[]` |
+
+`$conduit_json` fails where `steps` was lenient: on a body that is not JSON, including an
+empty one. Once a step no longer reads `steps`, it usually needs no `needs` either.
+
 ---
 
 ## Pitfalls
 
-| Symptom                                                                | Cause                                                                         | Fix                                        |
-| ---------------------------------------------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------ |
-| Request succeeds, output object is missing a field                     | Unquoted JSONata key in an object constructor                                 | Quote the key: `{ "id": id }`              |
-| Output is a bare string instead of a list                              | Projection collapsed to a scalar on a single match                            | Append `[]`, or wrap in `[...]`            |
-| Output is one object holding arrays instead of a list of objects       | `{}` without a leading `.` does not map over a sequence                       | Use `$map`, or `seq.{ ... }`               |
-| Reading `content-type` yields the whole headers object                 | Hyphenated keys need `$lookup()`; dot and bracket notation both fail silently | `$lookup(obj, "content-type")`             |
-| A regex substitution does nothing                                      | The pattern was quoted, so it matched literally                               | Use a literal: `/[0-9]+/`, not `"[0-9]+"`  |
-| Transform throws "left side of the operator must evaluate to a number" | Bare field inside `{}` resolved against the context, not the element          | Bind the element (`$o.price * $o.qty`)     |
-| Step reads `undefined` from another step                               | Both steps are in the same wave and run concurrently                          | Add the other step to `needs`              |
-| A step's option has no effect                                          | Unknown key on a step is silently dropped                                     | Check the spelling against the field table |
-| Query parameters are ignored                                           | `query_transform` overwrote the query string already in `url`                 | Keep all parameters in one place           |
-| API receives the literal text `undefined`                              | Unset `env` variable coerced to a string in a header                          | Append `?? ""` to the expression           |
-| `GET` request has no body                                              | `body_transform` is ignored on `GET`                                          | Use `query_transform`                      |
-| Cached data returned to the wrong caller                               | `cache_ttl` on a URL whose response varies by auth                            | Remove `cache_ttl`, or vary the URL        |
-| API rejects the request (403, 406)                                     | The step sends nothing the site wants                                         | Add headers via `ExecuteOptions.headers`   |
-| Fails only under a second identical call                               | Query parameter order differs between the two steps                           | Sort keys in `query_transform`             |
+| Symptom                                                                | Cause                                                                         | Fix                                          |
+| ---------------------------------------------------------------------- | ----------------------------------------------------------------------------- | -------------------------------------------- |
+| Request succeeds, output object is missing a field                     | Unquoted JSONata key in an object constructor                                 | Quote the key: `{ "id": id }`                |
+| Output is a bare string instead of a list                              | Projection collapsed to a scalar on a single match                            | Append `[]`, or wrap in `[...]`              |
+| Output is one object holding arrays instead of a list of objects       | `{}` without a leading `.` does not map over a sequence                       | Use `$map`, or `seq.{ ... }`                 |
+| Reading `content-type` yields the whole headers object                 | Hyphenated keys need `$lookup()`; dot and bracket notation both fail silently | `$lookup(obj, "content-type")`               |
+| A regex substitution does nothing                                      | The pattern was quoted, so it matched literally                               | Use a literal: `/[0-9]+/`, not `"[0-9]+"`    |
+| Transform throws "left side of the operator must evaluate to a number" | Bare field inside `{}` resolved against the context, not the element          | Bind the element (`$o.price * $o.qty`)       |
+| `$conduit_text` or similar yields nothing                              | The function was named but not called                                         | Call it with a step id: `$conduit_text("s")` |
+| `steps.a` is `undefined`                                               | `steps` does not wait for a step missing from `needs`                         | Use `$conduit_json("a")`, which waits        |
+| A step's option has no effect                                          | Unknown key on a step is silently dropped                                     | Check the spelling against the field table   |
+| Query parameters are ignored                                           | `query_transform` overwrote the query string already in `url`                 | Keep all parameters in one place             |
+| API receives the literal text `undefined`                              | Unset `env` variable coerced to a string in a header                          | Append `?? ""` to the expression             |
+| `GET` request has no body                                              | `body` is ignored on `GET`                                                    | Use `query_transform`                        |
+| Cached data returned to the wrong caller                               | `cache_ttl` on a URL whose response varies by auth                            | Remove `cache_ttl`, or vary the URL          |
+| API rejects the request (403, 406)                                     | The step sends nothing the site wants                                         | Add headers via `ExecuteOptions.headers`     |
+| Fails only under a second identical call                               | Query parameter order differs between the two steps                           | Sort keys in `query_transform`               |
 
 ---
 
@@ -437,7 +620,8 @@ steps:
       type: object
       required: [value]
 
-output_transform: '{ "rate": steps.rate.value }'
+output:
+  transform: '{ "rate": $conduit_json("rate").value }'
 ```
 
 ### Two requests, second depends on the first
@@ -453,17 +637,17 @@ steps:
       required: [id, name]
 
   - id: posts
-    needs: [user]
     url: '"https://api.example.com/posts"'
-    query_transform: '{ "userId": steps.user.id, "limit": $number(input.limit ?? 10) }'
+    query_transform: '{ "userId": $conduit_json("user").id, "limit": $number(input.limit ?? 10) }'
     output_schema:
       type: array
 
-output_transform: |
-  {
-    "name": steps.user.name,
-    "post_titles": steps.posts.title[]
-  }
+output:
+  transform: |
+    {
+      "name": $conduit_json("user").name,
+      "post_titles": $conduit_json("posts").title[]
+    }
 ```
 
 ### Authenticated POST
@@ -479,17 +663,19 @@ steps:
     url: '"https://api.example.com/tickets"'
     headers:
       authorization: '"Bearer " & (env.API_TOKEN ?? "")'
-    body_transform: |
-      {
-        "title": input.title,
-        "body": input.body,
-        "priority": input.priority ?? "normal"
-      }
+    body:
+      transform: |
+        {
+          "title": input.title,
+          "body": input.body,
+          "priority": input.priority ?? "normal"
+        }
     output_schema:
       type: object
       required: [id, url]
 
-output_transform: '{ "ticket": steps.create.id, "url": steps.create.url }'
+output:
+  transform: '{ "ticket": $conduit_json("create").id, "url": $conduit_json("create").url }'
 ```
 
 There is no need to set `content-type` yourself — a JSON body is serialized with
@@ -510,7 +696,8 @@ steps:
       type: object
       required: [products]
 
-output_transform: '{ "products": steps.catalog.products }'
+output:
+  transform: '{ "products": $conduit_json("catalog").products }'
 ```
 
 ---
@@ -518,7 +705,7 @@ output_transform: '{ "products": steps.catalog.products }'
 ## Before you ship
 
 - Every `id` is unique, and every `needs` entry names a step that exists.
-- Every step that reads another step's response lists it in `needs`.
+- Every step that must follow another without reading its response lists it in `needs`.
 - Every object key in every transform is quoted.
 - Every projection that should return a list ends in `[]`.
 - Optional input fields are read with `??`.

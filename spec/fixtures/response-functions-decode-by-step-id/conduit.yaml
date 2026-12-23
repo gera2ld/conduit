@@ -1,0 +1,13 @@
+name: response_functions_decode_by_step_id
+steps:
+  - id: my-step
+    url: '"{{base_url}}/json"'
+output_transform: |
+  {
+    "text": $conduit_text("my-step"),
+    "json": $conduit_json("my-step").list[v > 1].v,
+    "base64": $conduit_base64("my-step"),
+    "piped": "my-step" ~> $conduit_json ~> $lookup("a"),
+    "mapped": $map([1, 2], function($i) { $conduit_json("my-step").a + $i }),
+    "auto": $lookup(steps, "my-step").a
+  }

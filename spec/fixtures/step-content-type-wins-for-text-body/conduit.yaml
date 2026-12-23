@@ -1,0 +1,12 @@
+name: xml_body
+steps:
+  - id: s
+    method: POST
+    url: '"{{base_url}}/echo"'
+    headers:
+      Content-Type: '"application/xml"'
+    body:
+      type: text
+      transform: '"<a/>"'
+output:
+  transform: '{ "body": steps.s.body, "ct": $lookup(steps.s.headers, "content-type") }'

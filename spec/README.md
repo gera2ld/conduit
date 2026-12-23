@@ -70,6 +70,8 @@ A case is a directory of plain data:
 | `invalid-definition`   | no       | The definition is intentionally malformed; skip in schema checks |
 | `shared-cache`, `runs` | no       | Run N times in one fixture against a shared cache                |
 
+An output of raw bytes is written as `{ "$bytes": "<base64>" }` in `expect.json`.
+
 `expect.json` and `expect-error.txt` are mutually exclusive; exactly one is required.
 
 ### Route kinds
@@ -82,6 +84,7 @@ pure fixture could not exercise timeouts, non-2xx failures, or header coercion.
   "routes": [
     { "path": "/user", "body": { "name": "Gerald" } },
     { "path": "/text", "body": "plain text" },
+    { "path": "/file", "bodyBase64": "iVBORw0KGgo=", "contentType": "image/png" },
     { "path": "/gone", "status": 404, "body": { "error": "missing" } },
     { "path": "/echo", "kind": "echo" },
     { "path": "/hits", "kind": "counter" },
@@ -91,8 +94,9 @@ pure fixture could not exercise timeouts, non-2xx failures, or header coercion.
 ```
 
 - **`static`** (default) — fixed response. An object body is sent as JSON, a string
-  verbatim. `status` and `contentType` are optional.
-- **`echo`** — reflects the request: `method`, `path`, `query`, `headers`, `body`. Use
+  verbatim. `bodyBase64` serves raw bytes instead. `status` and `contentType` are optional.
+- **`echo`** — reflects the request: `method`, `path`, `query`, `headers`, `body`,
+  `body_base64` for the exact bytes, and `multipart` for the parsed parts of a multipart form. Use
   this to assert on what a transform actually produced. A repeated query key is returned
   as an array so `key[]=a&key[]=b` can be asserted.
 - **`counter`** — returns `{"hits": n}`, counting requests to that path. A `static` route

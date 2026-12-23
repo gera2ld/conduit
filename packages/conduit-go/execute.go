@@ -39,15 +39,17 @@ func resolveHeaders(run, step map[string]string) map[string]string {
 type CacheEntry struct {
 	Expires time.Time
 	Data    any
+	// response is the undecoded response behind Data.
+	response *rawResponse
 }
 
-// inflightCall is a request other steps may be awaiting. The owner sets data and
+// inflightCall is a request other steps may be awaiting. The owner sets res and
 // err, then closes done; every waiter reads them after done is closed. A value
 // sent on a channel would reach only one waiter, and the rest would read the
 // zero value from the closed channel.
 type inflightCall struct {
 	done chan struct{}
-	data any
+	res  *stepResult
 	err  error
 }
 
@@ -75,6 +77,19 @@ func (c *Cache) set(key string, e CacheEntry) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.entries[key] = e
+}
+
+// fresh returns the cached result for key unless it is missing or stale.
+func (c *Cache) fresh(key string) *stepResult {
+	hit, ok := c.get(key)
+	if !ok {
+		return nil
+	}
+	if time.Now().Before(hit.Expires) {
+		return &stepResult{data: hit.Data, response: hit.response}
+	}
+	c.delete(key)
+	return nil
 }
 
 func (c *Cache) delete(key string) {
@@ -110,7 +125,8 @@ type Options struct {
 	Headers map[string]string
 }
 
-// Run executes a definition and returns the value output_transform produced.
+// Run executes a definition and returns its output: JSON data by default, a
+// string when output.type is text, or []byte when it is binary_from_base64.
 func Run(ctx context.Context, c *Conduit, input any, opts Options) (any, error) {
 	env := opts.Env
 	if env == nil {
@@ -131,53 +147,82 @@ func Run(ctx context.Context, c *Conduit, input any, opts Options) (any, error) 
 		return nil, fmt.Errorf("Conduit %q input: %v", c.Name, err)
 	}
 
-	steps := map[string]any{}
-	execCtx := map[string]any{"input": input, "steps": steps, "env": toAnyMap(env)}
-
-	waves, err := c.Waves()
+	visible, err := c.resolveNeeds()
 	if err != nil {
 		return nil, err
 	}
 
-	for _, wave := range waves {
-		var wg sync.WaitGroup
-		// Steps in a wave run concurrently, so writes to the shared steps map
-		// need a lock. The reference implementation gets this for free because
-		// JavaScript is single-threaded.
-		var mu sync.Mutex
-		errs := make([]error, len(wave))
-		for i, step := range wave {
-			wg.Add(1)
-			go func(i int, s Step) {
-				defer wg.Done()
-				data, err := runStep(ctx, s, execCtx, cache, opts)
-				if err != nil {
-					errs[i] = err
-					return
-				}
-				if verr := validateAgainst(s.OutputSchema, data); verr != nil {
-					errs[i] = fmt.Errorf("Step %q output validation failed: %v", s.ID, verr)
-					return
-				}
-				mu.Lock()
-				steps[s.ID] = data
-				mu.Unlock()
-			}(i, step)
+	sched := newSchedule(c.Steps)
+	decoders := responseDecoders()
+	envAny := toAnyMap(env)
+	// newScope builds what one step's expressions can see. ids are the finished steps
+	// to expose as steps.<id>; the output has no step of its own.
+	newScope := func(stepID string, ids map[string]bool) evalScope {
+		steps := make(map[string]any, len(ids))
+		for id := range ids {
+			steps[id] = sched.steps[id].res.data
 		}
-		wg.Wait()
-		for _, err := range errs {
-			if err != nil {
+		return evalScope{
+			ctx: map[string]any{"input": input, "steps": steps, "env": envAny},
+			functions: expressionFunctions(decoders, func(id string) (*stepResult, error) {
+				return sched.wait(stepID, id)
+			}),
+		}
+	}
+	run := func(s Step) (*stepResult, error) {
+		for _, dep := range s.Needs {
+			if _, err := sched.wait(s.ID, dep); err != nil {
 				return nil, err
 			}
 		}
+		res, err := runStep(ctx, s, newScope(s.ID, visible[s.ID]), cache, opts, sched)
+		if err != nil {
+			return nil, err
+		}
+		if err := validateAgainst(s.OutputSchema, res.data); err != nil {
+			return nil, fmt.Errorf("Step %q output validation failed: %v", s.ID, err)
+		}
+		return res, nil
 	}
 
-	out, err := evalExpr(c.OutputTransform, execCtx)
+	var wg sync.WaitGroup
+	all := make(map[string]bool, len(c.Steps))
+	for _, step := range c.Steps {
+		all[step.ID] = true
+		wg.Go(func() {
+			res, err := run(step)
+			sched.finish(step.ID, res, err)
+		})
+	}
+	wg.Wait()
+	if err := sched.failure(); err != nil {
+		return nil, err
+	}
+
+	output := c.output()
+	out, err := evalExpr(output.Transform, newScope("", all))
 	if err != nil {
-		return nil, fmt.Errorf("Conduit %q output_transform failed: %v", c.Name, err)
+		return nil, fmt.Errorf("Conduit %q output transform failed: %v", c.Name, err)
 	}
 	if err := validateAgainst(c.OutputSchema, out); err != nil {
 		return nil, fmt.Errorf("Conduit %q output: %v", c.Name, err)
+	}
+	return encodeOutput(c.Name, output.Type, out)
+}
+
+// encodeOutput turns what the output transform produced into what the caller gets.
+func encodeOutput(name string, t PayloadType, out any) (any, error) {
+	switch t {
+	case PayloadText:
+		if _, ok := out.(string); !ok {
+			return nil, fmt.Errorf("Conduit %q: output.transform must evaluate to a string when output.type is \"text\"", name)
+		}
+	case PayloadBinaryFromBase64:
+		data, ok := decodeBase64(out)
+		if !ok {
+			return nil, fmt.Errorf("Conduit %q: output.transform must evaluate to a base64 string when output.type is %q", name, t)
+		}
+		return data, nil
 	}
 	return out, nil
 }
@@ -190,10 +235,9 @@ func toAnyMap(m map[string]string) map[string]any {
 	return out
 }
 
-// runStep performs one request. Steps within a wave are independent, so the
-// context map is read-only here; only the caller writes results back.
-func runStep(ctx context.Context, s Step, execCtx map[string]any, cache *Cache, opts Options) (any, error) {
-	rawURL, err := evalExpr(s.URL, execCtx)
+// runStep performs one request, or reuses the response of an identical one.
+func runStep(ctx context.Context, s Step, scope evalScope, cache *Cache, opts Options, sched *schedule) (*stepResult, error) {
+	rawURL, err := evalExpr(s.URL, scope)
 	if err != nil {
 		return nil, fmt.Errorf("Step %q: url: %v", s.ID, err)
 	}
@@ -204,7 +248,7 @@ func runStep(ctx context.Context, s Step, execCtx map[string]any, cache *Cache, 
 
 	var query map[string]any
 	if s.QueryTransform != nil {
-		q, err := evalExpr(*s.QueryTransform, execCtx)
+		q, err := evalExpr(*s.QueryTransform, scope)
 		if err != nil {
 			return nil, fmt.Errorf("Step %q: query_transform: %v", s.ID, err)
 		}
@@ -225,17 +269,23 @@ func runStep(ctx context.Context, s Step, execCtx map[string]any, cache *Cache, 
 	var key string
 	if ttl > 0 {
 		key = cacheKey(s.Method, urlStr, query)
-		if hit, ok := cache.get(key); ok {
-			if time.Now().Before(hit.Expires) {
-				return hit.Data, nil
-			}
-			cache.delete(key)
+		if hit := cache.fresh(key); hit != nil {
+			return hit, nil
 		}
 	}
 
-	// Steps in one wave run concurrently and cannot see each other's responses,
-	// so a shared cache entry only helps if an in-flight request is also shared.
-	// Without this, two identical GETs in the same wave would each issue their
+	// Every expression is evaluated before the request is shared as in-flight. One that
+	// waits for a step wanting this same request would otherwise never finish.
+	header, body, err := prepare(s, scope, opts)
+	if err != nil {
+		return nil, err
+	}
+	if sched.failure() != nil {
+		return nil, fmt.Errorf("Step %q not sent: another step failed", s.ID)
+	}
+
+	// Steps run concurrently, so a shared cache entry only helps if an in-flight
+	// request is also shared. Without this, two identical GETs would each issue their
 	// own request and the second would miss.
 	var call *inflightCall
 	if key != "" {
@@ -246,84 +296,58 @@ func runStep(ctx context.Context, s Step, execCtx map[string]any, cache *Cache, 
 			if call.err != nil {
 				return nil, call.err
 			}
-			return call.data, nil
+			return call.res, nil
 		}
 		defer cache.inflightDelete(key)
 	}
 
-	data, err := fetch(ctx, s, urlStr, query, execCtx, opts)
+	// Another step may have finished this request since the first look at the cache.
+	var res *stepResult
+	if key != "" {
+		res = cache.fresh(key)
+	}
+	reused := res != nil
+	if !reused {
+		res, err = fetch(ctx, s, urlStr, query, header, body)
+	}
 	if call != nil {
-		call.data, call.err = data, err
+		call.res, call.err = res, err
 		close(call.done)
 	}
 
 	if err != nil {
 		return nil, err
 	}
-	if key != "" {
-		cache.set(key, CacheEntry{Expires: time.Now().Add(time.Duration(ttl * float64(time.Second))), Data: data})
+	if key != "" && !reused {
+		cache.set(key, CacheEntry{Expires: time.Now().Add(time.Duration(ttl * float64(time.Second))), Data: res.data, response: res.response})
 	}
-	return data, nil
+	return res, nil
 }
 
-func fetch(ctx context.Context, s Step, urlStr string, query map[string]any, execCtx map[string]any, opts Options) (any, error) {
-	parsed, err := url.Parse(urlStr)
-	if err != nil {
-		return nil, fmt.Errorf("Step %q failed (%s %s): %v", s.ID, s.Method, urlStr, err)
-	}
-	// query_transform REPLACES the whole query string, including any the URL
-	// already carried. Start from empty rather than merging.
-	if len(query) > 0 {
-		q := url.Values{}
-		for k, v := range query {
-			// An array value repeats the key with a `[]` suffix: tag[]=a&tag[]=b
-			key := k
-			if arr, ok := v.([]any); ok {
-				if !strings.HasSuffix(key, "[]") {
-					key += "[]"
-				}
-				for _, item := range arr {
-					q.Add(key, jsonScalar(item))
-				}
-				continue
-			}
-			q.Add(key, jsonScalar(v))
-		}
-		parsed.RawQuery = q.Encode()
-	}
-
-	var body io.Reader
-	var jsonBody any
-	if s.Method != MethodGet && s.BodyTransform != nil {
-		jsonBody, err = evalExpr(*s.BodyTransform, execCtx)
+// prepare evaluates a step's headers and body. A nil body means none is sent.
+func prepare(s Step, scope evalScope, opts Options) (http.Header, []byte, error) {
+	var body []byte
+	var contentType string
+	payload := s.body()
+	if s.Method != MethodGet && payload != nil {
+		value, err := evalExpr(payload.Transform, scope)
 		if err != nil {
-			return nil, fmt.Errorf("Step %q: body_transform: %v", s.ID, err)
+			return nil, nil, fmt.Errorf("Step %q: body: %v", s.ID, err)
 		}
-		if jsonBody != nil {
-			buf, mErr := json.Marshal(jsonBody)
-			if mErr != nil {
-				return nil, fmt.Errorf("Step %q: body_transform: %v", s.ID, mErr)
+		if value != nil {
+			buf, ct, err := encodeBody(payload.Type, value)
+			if err != nil {
+				return nil, nil, fmt.Errorf("Step %q: %v", s.ID, err)
 			}
-			body = bytes.NewReader(buf)
+			body, contentType = buf, ct
 		}
 	}
 
-	reqCtx, cancel := context.WithTimeout(ctx, requestTimeout)
-	defer cancel()
-
-	method := s.Method
-	if method == "" {
-		method = MethodGet
-	}
-	req, err := http.NewRequestWithContext(reqCtx, string(method), parsed.String(), body)
-	if err != nil {
-		return nil, fmt.Errorf("Step %q failed (%s %s): %v", s.ID, method, urlStr, err)
-	}
 	stepHeaders := map[string]string{}
 	for name, src := range s.Headers {
-		v, eErr := evalExpr(src, execCtx)
+		v, eErr := evalExpr(src, scope)
 		if eErr != nil {
-			return nil, fmt.Errorf("Step %q: header %q: %v", s.ID, name, eErr)
+			return nil, nil, fmt.Errorf("Step %q: header %q: %v", s.ID, name, eErr)
 		}
 		// An expression evaluating to undefined must reach the server as the
 		// literal text "undefined", because the reference implementation coerces
@@ -336,15 +360,54 @@ func fetch(ctx context.Context, s Step, urlStr string, query map[string]any, exe
 		}
 		stepHeaders[name] = jsonScalar(v)
 	}
+	header := http.Header{}
 	// Set rather than assign into the map: Set canonicalizes, so the resolved
 	// names cannot end up beside a differently-cased duplicate, and the transport
 	// finds the User-Agent it is required to suppress its own.
 	for name, value := range resolveHeaders(opts.Headers, stepHeaders) {
-		req.Header.Set(name, value)
+		header.Set(name, value)
 	}
-	if jsonBody != nil {
-		req.Header.Set("content-type", "application/json")
+	// A JSON body always announces itself as JSON, and only the generated multipart
+	// header names the boundary. The other types only supply a default, since text may
+	// be XML and binary may be an image.
+	fixed := contentType == "application/json" || strings.HasPrefix(contentType, "multipart/")
+	if contentType != "" && (fixed || header.Get("content-type") == "") {
+		header.Set("content-type", contentType)
 	}
+	return header, body, nil
+}
+
+// bodyReader keeps "no body" apart from an empty one.
+func bodyReader(body []byte) io.Reader {
+	if body == nil {
+		return nil
+	}
+	return bytes.NewReader(body)
+}
+
+func fetch(ctx context.Context, s Step, urlStr string, query map[string]any, header http.Header, body []byte) (*stepResult, error) {
+	parsed, err := url.Parse(urlStr)
+	if err != nil {
+		return nil, fmt.Errorf("Step %q failed (%s %s): %v", s.ID, s.Method, urlStr, err)
+	}
+	// query_transform REPLACES the whole query string, including any the URL
+	// already carried. Start from empty rather than merging.
+	if len(query) > 0 {
+		parsed.RawQuery = encodeValues(query)
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+
+	method := s.Method
+	if method == "" {
+		method = MethodGet
+	}
+	req, err := http.NewRequestWithContext(reqCtx, string(method), parsed.String(), bodyReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("Step %q failed (%s %s): %v", s.ID, method, urlStr, err)
+	}
+	req.Header = header
 
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -363,10 +426,66 @@ func fetch(ctx context.Context, s Step, urlStr string, query map[string]any, exe
 	}
 	// Parse as JSON when possible, otherwise keep the raw text.
 	var data any
-	if err := json.Unmarshal(raw, &data); err == nil {
-		return data, nil
+	if err := json.Unmarshal(raw, &data); err != nil {
+		data = string(raw)
 	}
-	return string(raw), nil
+	headers := make(map[string]any, len(res.Header))
+	for name, values := range res.Header {
+		headers[strings.ToLower(name)] = strings.Join(values, ", ")
+	}
+	return &stepResult{
+		data:     data,
+		response: &rawResponse{headers: headers, body: raw},
+	}, nil
+}
+
+// encodeValues renders an object as a query string, sorted by key.
+func encodeValues(values map[string]any) string {
+	q := url.Values{}
+	for k, v := range values {
+		// An array value repeats the key with a `[]` suffix: tag[]=a&tag[]=b
+		if arr, ok := v.([]any); ok {
+			key := k
+			if !strings.HasSuffix(key, "[]") {
+				key += "[]"
+			}
+			for _, item := range arr {
+				q.Add(key, jsonScalar(item))
+			}
+			continue
+		}
+		q.Add(k, jsonScalar(v))
+	}
+	return q.Encode()
+}
+
+// encodeBody renders a body transform's value for the wire and names its content type.
+func encodeBody(t PayloadType, value any) ([]byte, string, error) {
+	switch t {
+	case PayloadForm:
+		fields, ok := value.(map[string]any)
+		if !ok {
+			return nil, "", fmt.Errorf("body.transform must evaluate to an object when body.type is %q", t)
+		}
+		return encodeForm(fields)
+	case PayloadBinaryFromBase64:
+		data, ok := decodeBase64(value)
+		if !ok {
+			return nil, "", fmt.Errorf("body.transform must evaluate to a base64 string when body.type is %q", t)
+		}
+		return data, "application/octet-stream", nil
+	case PayloadText:
+		text, ok := value.(string)
+		if !ok {
+			return nil, "", fmt.Errorf("body.transform must evaluate to a string when body.type is %q", t)
+		}
+		return []byte(text), "text/plain; charset=utf-8", nil
+	}
+	buf, err := json.Marshal(value)
+	if err != nil {
+		return nil, "", fmt.Errorf("body.transform: %v", err)
+	}
+	return buf, "application/json", nil
 }
 
 // cacheKey is method + url + query sorted by key. Headers are deliberately NOT

@@ -1,0 +1,11 @@
+name: cached_response_keeps_its_bytes
+steps:
+  - id: first
+    url: '"{{base_url}}/hits"'
+    cache_ttl: 60
+  - id: second
+    url: '"{{base_url}}/hits"'
+    needs: [first]
+    cache_ttl: 60
+output_transform: |
+  { "first": $conduit_json("first").hits, "second": $conduit_json("second").hits, "same": $conduit_base64("first") = $conduit_base64("second") }

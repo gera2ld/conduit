@@ -1,0 +1,10 @@
+name: form_nested
+steps:
+  - id: s
+    method: POST
+    url: '"{{base_url}}/echo"'
+    body:
+      type: form
+      transform: '{ "a": { "b": 1 } }'
+output:
+  transform: '{ "body": steps.s.body, "ct": $lookup(steps.s.headers, "content-type") }'

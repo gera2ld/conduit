@@ -1,0 +1,11 @@
+name: form_file_rejects_invalid_base64
+steps:
+  - id: s
+    method: POST
+    url: '"{{base_url}}/echo"'
+    body:
+      type: form
+      transform: |
+        { "a": { "base64": "not base64!" } }
+output:
+  transform: '$conduit_json("s").multipart'

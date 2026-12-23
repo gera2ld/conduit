@@ -1,0 +1,13 @@
+name: cycle_through_functions_detected
+steps:
+  - id: a
+    url: '"{{base_url}}/echo"'
+    query_transform: '{ "v": $conduit_text("b") }'
+  - id: b
+    url: '"{{base_url}}/echo"'
+    headers:
+      x-v: '$conduit_text("c")'
+  - id: c
+    url: '"{{base_url}}/echo"'
+    query_transform: '{ "v": $conduit_text("a") }'
+output_transform: "1"

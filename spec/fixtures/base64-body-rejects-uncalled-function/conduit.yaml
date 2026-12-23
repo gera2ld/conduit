@@ -1,0 +1,12 @@
+name: base64_body_rejects_uncalled_function
+steps:
+  - id: a
+    url: '"{{base_url}}/file"'
+  - id: b
+    method: POST
+    url: '"{{base_url}}/echo"'
+    body:
+      type: binary_from_base64
+      transform: '$conduit_base64'
+output:
+  transform: '1'
