@@ -247,6 +247,32 @@ describe("executeConduit", () => {
   });
 });
 
+test("does not cache a response that fails its schema", async () => {
+  let hits = 0;
+  const flaky = Bun.serve({
+    port: 0,
+    fetch: () => Response.json(++hits === 1 ? { error: "busy" } : { ok: true }),
+  });
+  const def = parseConduit({
+    name: "flaky",
+    steps: [
+      {
+        id: "a",
+        url: `"http://localhost:${flaky.port}/"`,
+        cache_ttl: 60,
+        output_schema: { type: "object", required: ["ok"] },
+      },
+    ],
+    output: { transform: '$conduit_json("a").ok' },
+  });
+  const cache: ConduitCache = new Map();
+  await expect(executeConduit(def, {}, { cache })).rejects.toThrow("output validation failed");
+  expect(await executeConduit(def, {}, { cache })).toBe(true);
+  expect(await executeConduit(def, {}, { cache })).toBe(true);
+  expect(hits).toBe(2);
+  flaky.stop(true);
+});
+
 describe("scheduling", () => {
   function recordingServer() {
     const seen: string[] = [];

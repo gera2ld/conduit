@@ -1,0 +1,14 @@
+name: cached_schema
+steps:
+  - id: a
+    url: '"{{base_url}}/json"'
+    cache_ttl: 60
+  - id: b
+    needs: [a]
+    url: '"{{base_url}}/json"'
+    cache_ttl: 60
+    output_schema:
+      type: object
+      required: [missing]
+output:
+  transform: '1'

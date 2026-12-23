@@ -1,0 +1,12 @@
+{
+  "query": {
+    "literal": "null",
+    "response": "null",
+    "list[]": [
+      "null",
+      "1"
+    ]
+  },
+  "literal": "null",
+  "response": "null"
+}

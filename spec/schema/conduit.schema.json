@@ -102,7 +102,7 @@
               "type": "string",
               "enum": ["json", "form", "text", "binary_from_base64"],
               "default": "json",
-              "description": "How the value of transform is encoded. `json` serializes any value. `form` takes an object whose values are scalars, files written as { \"base64\": ..., \"filename\"?: ..., \"content_type\"?: ... }, or arrays of them; it is sent URL-encoded, or as multipart/form-data if it has a file. `text` sends a string verbatim. `binary_from_base64` takes a base64 string and sends the bytes it stands for. For all but `json` and multipart forms, a content-type header set by the step or the caller wins over the default."
+              "description": "How the value of transform is encoded. `json` serializes any value. `form` takes an object whose values are scalars, files written as { \"base64\": ..., \"filename\"?: ..., \"content_type\"?: ... }, or arrays of them; it is sent URL-encoded, or as multipart/form-data if it has a file. `text` sends a string verbatim. `binary_from_base64` takes a base64 string and sends the bytes it stands for. For all but multipart forms, a content-type header set by the step or the caller wins over the default."
             },
             "transform": {
               "type": "string",

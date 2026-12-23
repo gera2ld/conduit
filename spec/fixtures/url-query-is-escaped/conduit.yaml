@@ -1,0 +1,6 @@
+name: url_query_is_escaped
+steps:
+  - id: s
+    url: '"{{base_url}}/echo?q=a b&r=%20&n=" & "é"'
+output:
+  transform: '$conduit_json("s").query'

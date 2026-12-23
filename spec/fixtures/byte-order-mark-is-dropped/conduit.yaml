@@ -1,0 +1,6 @@
+name: byte_order_mark_is_dropped
+steps:
+  - id: s
+    url: '"{{base_url}}/bom"'
+output:
+  transform: '{ "json": $conduit_json("s").a, "text": $conduit_text("s"), "steps": steps.s.a }'

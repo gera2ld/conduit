@@ -1,0 +1,7 @@
+name: empty_query_transform_clears_url_query
+steps:
+  - id: s
+    url: '"{{base_url}}/echo?old=1"'
+    query_transform: '{}'
+output:
+  transform: '$conduit_json("s").query'

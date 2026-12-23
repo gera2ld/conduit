@@ -1,0 +1,12 @@
+name: null_is_sent_as_text
+steps:
+  - id: data
+    url: '"{{base_url}}/json"'
+  - id: s
+    url: '"{{base_url}}/echo"'
+    headers:
+      x-literal: 'null'
+      x-response: '$conduit_json("data").n'
+    query_transform: '{ "literal": null, "response": $conduit_json("data").n, "list": [null, 1] }'
+output:
+  transform: '{ "query": $conduit_json("s").query, "literal": $lookup($conduit_json("s").headers, "x-literal"), "response": $lookup($conduit_json("s").headers, "x-response") }'

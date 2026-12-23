@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/recolabs/gnata"
 )
 
 // requestTimeout is fixed at 10s. The reference implementation inherits this from
@@ -175,14 +177,7 @@ func Run(ctx context.Context, c *Conduit, input any, opts Options) (any, error) 
 				return nil, err
 			}
 		}
-		res, err := runStep(ctx, s, newScope(s.ID, visible[s.ID]), cache, opts, sched)
-		if err != nil {
-			return nil, err
-		}
-		if err := validateAgainst(s.OutputSchema, res.data); err != nil {
-			return nil, fmt.Errorf("Step %q output validation failed: %v", s.ID, err)
-		}
-		return res, nil
+		return runStep(ctx, s, newScope(s.ID, visible[s.ID]), cache, opts, sched)
 	}
 
 	var wg sync.WaitGroup
@@ -235,6 +230,15 @@ func toAnyMap(m map[string]string) map[string]any {
 	return out
 }
 
+// validated checks a response against the step's own schema, since steps sharing a
+// response may expect different things of it.
+func validated(s Step, res *stepResult) (*stepResult, error) {
+	if err := validateAgainst(s.OutputSchema, res.data); err != nil {
+		return nil, fmt.Errorf("Step %q output validation failed: %v", s.ID, err)
+	}
+	return res, nil
+}
+
 // runStep performs one request, or reuses the response of an identical one.
 func runStep(ctx context.Context, s Step, scope evalScope, cache *Cache, opts Options, sched *schedule) (*stepResult, error) {
 	rawURL, err := evalExpr(s.URL, scope)
@@ -270,7 +274,7 @@ func runStep(ctx context.Context, s Step, scope evalScope, cache *Cache, opts Op
 	if ttl > 0 {
 		key = cacheKey(s.Method, urlStr, query)
 		if hit := cache.fresh(key); hit != nil {
-			return hit, nil
+			return validated(s, hit)
 		}
 	}
 
@@ -296,7 +300,7 @@ func runStep(ctx context.Context, s Step, scope evalScope, cache *Cache, opts Op
 			if call.err != nil {
 				return nil, call.err
 			}
-			return call.res, nil
+			return validated(s, call.res)
 		}
 		defer cache.inflightDelete(key)
 	}
@@ -316,6 +320,10 @@ func runStep(ctx context.Context, s Step, scope evalScope, cache *Cache, opts Op
 	}
 
 	if err != nil {
+		return nil, err
+	}
+	// Validated first, so that a response this step rejects is not cached.
+	if res, err = validated(s, res); err != nil {
 		return nil, err
 	}
 	if key != "" && !reused {
@@ -345,7 +353,7 @@ func prepare(s Step, scope evalScope, opts Options) (http.Header, []byte, error)
 
 	stepHeaders := map[string]string{}
 	for name, src := range s.Headers {
-		v, eErr := evalExpr(src, scope)
+		v, eErr := evalRaw(src, scope)
 		if eErr != nil {
 			return nil, nil, fmt.Errorf("Step %q: header %q: %v", s.ID, name, eErr)
 		}
@@ -358,7 +366,7 @@ func prepare(s Step, scope evalScope, opts Options) (http.Header, []byte, error)
 			stepHeaders[name] = "undefined"
 			continue
 		}
-		stepHeaders[name] = jsonScalar(v)
+		stepHeaders[name] = queryScalar(gnata.NormalizeValue(v))
 	}
 	header := http.Header{}
 	// Set rather than assign into the map: Set canonicalizes, so the resolved
@@ -367,11 +375,11 @@ func prepare(s Step, scope evalScope, opts Options) (http.Header, []byte, error)
 	for name, value := range resolveHeaders(opts.Headers, stepHeaders) {
 		header.Set(name, value)
 	}
-	// A JSON body always announces itself as JSON, and only the generated multipart
-	// header names the boundary. The other types only supply a default, since text may
-	// be XML and binary may be an image.
-	fixed := contentType == "application/json" || strings.HasPrefix(contentType, "multipart/")
-	if contentType != "" && (fixed || header.Get("content-type") == "") {
+	// The content type is a default, since text may be XML and JSON may be a more
+	// specific type. Only the generated multipart header names the boundary, so that
+	// one has to win.
+	isMultipart := strings.HasPrefix(contentType, "multipart/")
+	if contentType != "" && (isMultipart || header.Get("content-type") == "") {
 		header.Set("content-type", contentType)
 	}
 	return header, body, nil
@@ -392,8 +400,10 @@ func fetch(ctx context.Context, s Step, urlStr string, query map[string]any, hea
 	}
 	// query_transform REPLACES the whole query string, including any the URL
 	// already carried. Start from empty rather than merging.
-	if len(query) > 0 {
+	if query != nil {
 		parsed.RawQuery = encodeValues(query)
+	} else {
+		parsed.RawQuery = escapeQuery(parsed.RawQuery)
 	}
 
 	reqCtx, cancel := context.WithTimeout(ctx, requestTimeout)
@@ -426,17 +436,39 @@ func fetch(ctx context.Context, s Step, urlStr string, query map[string]any, hea
 	}
 	// Parse as JSON when possible, otherwise keep the raw text.
 	var data any
-	if err := json.Unmarshal(raw, &data); err != nil {
-		data = string(raw)
+	response := &rawResponse{body: raw}
+	if err := json.Unmarshal([]byte(response.bodyText()), &data); err != nil {
+		data = response.bodyText()
 	}
 	headers := make(map[string]any, len(res.Header))
 	for name, values := range res.Header {
 		headers[strings.ToLower(name)] = strings.Join(values, ", ")
 	}
-	return &stepResult{
-		data:     data,
-		response: &rawResponse{headers: headers, body: raw},
-	}, nil
+	response.headers = headers
+	return &stepResult{data: data, response: response}, nil
+}
+
+// escapeQuery escapes what a URL may not carry in its query, such as a space, and leaves
+// existing escapes alone. net/url does this for the path only.
+func escapeQuery(raw string) string {
+	var b strings.Builder
+	for i := range len(raw) {
+		if c := raw[i]; c <= ' ' || c >= 0x7f || strings.IndexByte(`"'<>`, c) >= 0 {
+			fmt.Fprintf(&b, "%%%02X", c)
+		} else {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+// queryScalar is jsonScalar for query parameters and headers, where the reference
+// implementation sends null as the text "null".
+func queryScalar(v any) string {
+	if v == nil {
+		return "null"
+	}
+	return jsonScalar(v)
 }
 
 // encodeValues renders an object as a query string, sorted by key.
@@ -450,11 +482,11 @@ func encodeValues(values map[string]any) string {
 				key += "[]"
 			}
 			for _, item := range arr {
-				q.Add(key, jsonScalar(item))
+				q.Add(key, queryScalar(item))
 			}
 			continue
 		}
-		q.Add(k, jsonScalar(v))
+		q.Add(k, queryScalar(v))
 	}
 	return q.Encode()
 }
@@ -509,11 +541,11 @@ func cacheKey(m Method, urlStr string, query map[string]any) string {
 				key += "[]"
 			}
 			for _, item := range arr {
-				parts = append(parts, url.QueryEscape(key)+"="+url.QueryEscape(jsonScalar(item)))
+				parts = append(parts, url.QueryEscape(key)+"="+url.QueryEscape(queryScalar(item)))
 			}
 			continue
 		}
-		parts = append(parts, url.QueryEscape(k)+"="+url.QueryEscape(jsonScalar(v)))
+		parts = append(parts, url.QueryEscape(k)+"="+url.QueryEscape(queryScalar(v)))
 	}
 	return fmt.Sprintf("%s %s?%s", m, urlStr, strings.Join(parts, "&"))
 }

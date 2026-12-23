@@ -1,0 +1,11 @@
+name: json_api_body
+steps:
+  - id: s
+    method: POST
+    url: '"{{base_url}}/echo"'
+    headers:
+      Content-Type: '"application/vnd.api+json"'
+    body:
+      transform: '{ "n": 1 }'
+output:
+  transform: '{ "body": $conduit_json("s").body, "ct": $lookup($conduit_json("s").headers, "content-type") }'

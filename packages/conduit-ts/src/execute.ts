@@ -107,8 +107,11 @@ interface EncodedBody {
   contentType: string;
 }
 
-/** Encode a non-JSON body. Throws when the value does not fit the body type. */
-function encodeBody(type: Exclude<ConduitBodyType, "json">, value: unknown): EncodedBody {
+/** Encode a body. Throws when the value does not fit the body type. */
+function encodeBody(type: ConduitBodyType, value: unknown): EncodedBody {
+  if (type === "json") {
+    return { body: JSON.stringify(value), contentType: "application/json" };
+  }
   if (type === "form") {
     if (typeof value !== "object" || value === null || Array.isArray(value)) {
       throw new Error('body.transform must evaluate to an object when body.type is "form"');
@@ -229,8 +232,15 @@ async function runStep(
     if (found) console.error("[conduit] Step %s %s %s -> cached", step.id, method, url);
     return found;
   };
+  // Each step checks its own schema, since steps sharing a response may expect different
+  // things of it.
+  const validated = async (pending: StepResult | Promise<StepResult>): Promise<StepResult> => {
+    const result = await pending;
+    validateOutput(result.data);
+    return result;
+  };
   const reused = reuse();
-  if (reused) return reused;
+  if (reused) return validated(reused);
 
   // Every expression is evaluated before the request is shared through `inflight`. One
   // that waits for a step wanting this same request would otherwise never finish.
@@ -245,13 +255,7 @@ async function runStep(
   if (method !== "GET" && bodyTransform != null) {
     const bodyType = step.body?.type ?? "json";
     const value = await evaluate(bodyTransform);
-    if (bodyType === "json") {
-      // A JSON body always announces itself as JSON.
-      if (value != null) {
-        body = JSON.stringify(value);
-        headers["content-type"] = "application/json";
-      }
-    } else if (value != null) {
+    if (value != null) {
       try {
         const encoded = encodeBody(bodyType, value);
         body = encoded.body;
@@ -266,7 +270,7 @@ async function runStep(
 
   assertActive();
   const reusedSince = reuse();
-  if (reusedSince) return reusedSince;
+  if (reusedSince) return validated(reusedSince);
 
   const doFetch = async (): Promise<StepResult> => {
     let result: StepResult;
@@ -280,17 +284,17 @@ async function runStep(
     } catch (err) {
       throw new Error(`Step "${step.id}" failed (${method} ${url}): ${err}`, { cause: err });
     }
-    validateOutput(result.data);
     // Progress/diagnostic output goes to stderr so piped stdout stays pure data.
     console.error("[conduit] Step %s %s %s -> %dms", step.id, method, url, Date.now() - startedAt);
     return result;
   };
 
-  if (key === undefined) return doFetch();
+  if (key === undefined) return validated(doFetch());
   const pending = doFetch();
   inflight.set(key, pending);
   try {
-    const result = await pending;
+    // Validated first, so that a response this step rejects is not cached.
+    const result = await validated(pending);
     cache.set(key, { expires: Date.now() + ttl * 1000, ...result });
     return result;
   } finally {

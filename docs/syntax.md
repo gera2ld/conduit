@@ -356,7 +356,9 @@ no caching.
 - Identical `GET`s in the same run are deduplicated, including steps running in
   parallel — the second caller awaits the first request instead of issuing its own. Runs
   sharing a cache share this too, so concurrent runs against a cold cache fetch once.
-- Failures are never cached, and an entry that has expired is refetched on next access.
+- Failures are never cached, including a response that fails the step's `output_schema`. An
+  entry that has expired is refetched on next access.
+- Every step checks its own `output_schema`, even when it reuses a cached response.
 - Entries live in a `Map` you own, so they can be shared across runs or discarded with
   `.clear()`. See [GET caching](../README.md#get-caching) for the programmatic API.
 
@@ -385,6 +387,9 @@ Put every parameter in one place or the other, not both.
 **Array parameters repeat the key.** `{ "tag": ["a","b"] }` serializes as
 `tag[]=a&tag[]=b`.
 
+**`null` is sent as the text `null`** in a query parameter or a header. Leave the key out
+to leave the parameter out.
+
 **Bodies apply to non-`GET` requests only.** `body` is ignored on a `GET`. On other
 methods, a transform yielding `undefined` sends no body. A `GET` that needs parameters
 wants `query_transform` instead.
@@ -393,7 +398,7 @@ wants `query_transform` instead.
 
 **Nothing is sent unless it is asked for.** A step sends the headers its own `headers`
 declare and no others — no `User-Agent`, no `Accept-Language`. Pass `headers` to
-`executeConduit` (or `conduit.Headers` in Go) to add headers to every request in a run:
+`executeConduit` (or `Options.Headers` in Go) to add headers to every request in a run:
 
 ```ts
 await executeConduit(def, input, { headers: { "Accept-Language": "fr-FR" } });
@@ -467,7 +472,7 @@ forms is a parse error.
 
 A value of the wrong shape fails the step before anything is sent.
 
-For all but `json` and multipart forms, a `content-type` header set by the step or the
+For all but multipart forms, a `content-type` header set by the step or the
 caller wins over the default, so XML is a `text` body with its own header:
 
 ```yaml
@@ -505,7 +510,7 @@ key in a file, or an object without `base64`, is an error.
 
 The form is sent as `multipart/form-data` if it has at least one file, and URL-encoded
 otherwise. Either way fields are sorted by name, `null` becomes an empty value, and an array
-repeats the key as `tag[]`, as in `query_transform`.
+repeats the key as `tag[]`.
 
 ### Binary data
 

@@ -31,19 +31,25 @@ type evalScope struct {
 	functions *gnata.CustomEnvironment
 }
 
-// evalExpr compiles and evaluates a JSONata expression against the run context.
+// evalRaw compiles and evaluates a JSONata expression against the run context, and
+// returns the engine's own types, in which nil is undefined and null is a sentinel.
 // Compiled expressions are cached, mirroring the reference implementation.
-func evalExpr(src string, scope evalScope) (any, error) {
+func evalRaw(src string, scope evalScope) (any, error) {
 	expr, err := compile(src)
 	if err != nil {
 		return nil, err
 	}
-	v, err := expr.EvalWithCustomEnvironmentAndVars(context.Background(), scope.ctx, scope.functions, nil)
+	return expr.EvalWithCustomEnvironmentAndVars(context.Background(), scope.ctx, scope.functions, nil)
+}
+
+// evalExpr is evalRaw with the result as plain Go types.
+func evalExpr(src string, scope evalScope) (any, error) {
+	v, err := evalRaw(src, scope)
 	if err != nil {
 		return nil, err
 	}
-	// The engine returns OrderedMap for object constructors and a null sentinel
-	// for undefined. Both are internal types: OrderedMap has unexported fields,
+	// The engine returns OrderedMap for object constructors and a sentinel for
+	// null. Both are internal types: OrderedMap has unexported fields,
 	// so it would marshal as {}. Normalize once, here, so every consumer below
 	// sees plain Go types.
 	return gnata.NormalizeValue(v), nil

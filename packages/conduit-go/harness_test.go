@@ -219,7 +219,13 @@ func serve(t *testing.T, spec serverSpec) *httptest.Server {
 						payload = r.Body
 						ct = "application/json"
 					} else {
-						payload = []byte(strings.Trim(string(r.Body), `"`))
+						// A string is sent verbatim, anything else as JSON.
+						var text string
+						if json.Unmarshal(r.Body, &text) == nil {
+							payload = []byte(text)
+						} else {
+							payload = r.Body
+						}
 						if ct == "" {
 							ct = "text/plain"
 						}
