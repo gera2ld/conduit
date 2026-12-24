@@ -17,9 +17,8 @@ import (
 	"github.com/recolabs/gnata"
 )
 
-// requestTimeout is fixed at 10s. The reference implementation inherits this from
-// its HTTP helper and offers no per-step override, so neither does this one.
-const requestTimeout = 10 * time.Second
+// defaultTimeout is in seconds, for steps that set no timeout.
+const defaultTimeout = 10.0
 
 const maxErrorText = 500
 
@@ -452,7 +451,11 @@ func fetch(ctx context.Context, s Step, urlStr string, query map[string]any, hea
 		parsed.RawQuery = escapeQuery(parsed.RawQuery)
 	}
 
-	reqCtx, cancel := context.WithTimeout(ctx, requestTimeout)
+	timeout := defaultTimeout
+	if s.Timeout != nil {
+		timeout = *s.Timeout
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout*float64(time.Second)))
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(reqCtx, string(method), parsed.String(), bodyReader(body))
@@ -463,7 +466,11 @@ func fetch(ctx context.Context, s Step, urlStr string, query map[string]any, hea
 
 	unreachable := func(err error) error {
 		if ctx.Err() == nil && errors.Is(reqCtx.Err(), context.DeadlineExceeded) {
-			return fail(fmt.Sprintf("Timed out after %d seconds", int(requestTimeout.Seconds())), err)
+			unit := "seconds"
+			if timeout == 1 {
+				unit = "second"
+			}
+			return fail(fmt.Sprintf("Timed out after %v %s", timeout, unit), err)
 		}
 		return fail("Could not reach the server", err)
 	}

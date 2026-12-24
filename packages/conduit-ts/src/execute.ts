@@ -144,7 +144,8 @@ function rebuildResponse(data: unknown): RawResponse {
   return { headers: {}, body: encodeText(text) };
 }
 
-const REQUEST_TIMEOUT = 10_000;
+/** In seconds, for steps that set no `timeout`. */
+const DEFAULT_TIMEOUT = 10;
 
 const MAX_ERROR_TEXT = 500;
 
@@ -186,6 +187,7 @@ async function request(
   url: string,
   query: Record<string, unknown> | undefined,
   init: { method: string; headers: Record<string, string>; body?: EncodedBody["body"] },
+  timeout = DEFAULT_TIMEOUT,
 ): Promise<StepResult> {
   if (!URL.canParse(url)) throw new Error("Invalid URL");
   const target = new URL(url);
@@ -194,13 +196,13 @@ async function request(
   let res: Response | undefined;
   let body: Uint8Array<ArrayBuffer>;
   try {
-    res = await fetch(target, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT) });
+    res = await fetch(target, { ...init, signal: AbortSignal.timeout(timeout * 1000) });
     body = new Uint8Array(await res.arrayBuffer());
   } catch (err) {
     // The original can name the host, so it is only the cause.
     const timedOut = (err as Error)?.name === "TimeoutError";
     const message = timedOut
-      ? `Timed out after ${REQUEST_TIMEOUT / 1000} seconds`
+      ? `Timed out after ${timeout} ${timeout === 1 ? "second" : "seconds"}`
       : "Could not reach the server";
     throw new SimpleRequestError(message, info, res, err);
   }
@@ -321,11 +323,12 @@ async function runStep(
     let result: StepResult;
     const startedAt = Date.now();
     try {
-      result = await request(url, query, {
-        method,
-        headers,
-        ...(body !== undefined ? { body } : {}),
-      });
+      result = await request(
+        url,
+        query,
+        { method, headers, ...(body !== undefined ? { body } : {}) },
+        step.timeout,
+      );
     } catch (err) {
       const error = new RequestError(step.id, method, url, err);
       console.error("[conduit] Step %s %s %s failed: %s", step.id, method, url, error.message);

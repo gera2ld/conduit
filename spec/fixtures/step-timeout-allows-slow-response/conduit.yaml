@@ -1,0 +1,7 @@
+name: slow_api
+steps:
+  - id: s
+    url: '"{{base_url}}/slow"'
+    timeout: 20
+output:
+  transform: $conduit_json("s")

@@ -17,6 +17,9 @@ export const conduitOutputSchema = conduitBodySchema.extend({
   type: conduitOutputTypeSchema.optional(),
 });
 
+/** The most seconds a step may ask for. */
+const MAX_TIMEOUT = 300;
+
 export const conduitStepSchema = z.object({
   id: z.string().min(1),
   url: z.string().min(1),
@@ -28,6 +31,8 @@ export const conduitStepSchema = z.object({
   body_transform: z.string().optional(),
   needs: z.array(z.string()).optional(),
   cache_ttl: z.number().min(0).optional(),
+  /** Seconds the request may take, 10 by default. */
+  timeout: z.number().positive().max(MAX_TIMEOUT).optional(),
   output_schema: z.unknown().optional(),
 });
 

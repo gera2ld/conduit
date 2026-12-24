@@ -69,6 +69,9 @@ func (p *Payload) validate(name string) error {
 	return fmt.Errorf("invalid %s.type %q", name, p.Type)
 }
 
+// maxTimeout is the most seconds a step may ask for.
+const maxTimeout = 300.0
+
 // Step is one HTTP request. Unknown fields are tolerated, matching the runtime
 // parser: a typo in a step is silently ignored rather than rejected.
 type Step struct {
@@ -82,7 +85,9 @@ type Step struct {
 	BodyTransform *string  `yaml:"body_transform"`
 	Needs         []string `yaml:"needs"`
 	CacheTTL      *float64 `yaml:"cache_ttl"`
-	OutputSchema  any      `yaml:"output_schema"`
+	// Timeout is how many seconds the request may take, 10 by default.
+	Timeout      *float64 `yaml:"timeout"`
+	OutputSchema any      `yaml:"output_schema"`
 }
 
 // Conduit is a parsed definition.
@@ -198,6 +203,9 @@ func Parse(src []byte) (*Conduit, error) {
 		}
 		if s.CacheTTL != nil && (*s.CacheTTL < 0 || math.IsNaN(*s.CacheTTL)) {
 			return nil, fmt.Errorf("invalid conduit: step %q: cache_ttl must be >= 0", s.ID)
+		}
+		if s.Timeout != nil && !(*s.Timeout > 0 && *s.Timeout <= maxTimeout) {
+			return nil, fmt.Errorf("invalid conduit: step %q: timeout must be more than 0 and at most %v seconds", s.ID, maxTimeout)
 		}
 	}
 

@@ -79,6 +79,7 @@ describe("schema agrees with the runtime parser", () => {
         ],
       }),
     ],
+    ["timeout", base({ steps: [baseStep({ timeout: 0.5 })] })],
     ["cache_ttl zero is valid", base({ steps: [baseStep({ cache_ttl: 0 })] })],
     ["unknown step key is allowed", base({ steps: [baseStep({ bogus: 1 })] })],
 
@@ -118,6 +119,8 @@ describe("schema agrees with the runtime parser", () => {
     ["output and output_transform", base({ output: { transform: "1" } })],
     ["output without transform", base({ output_transform: undefined, output: { type: "text" } })],
     ["output as a string", base({ output_transform: undefined, output: "1" })],
+    ["timeout of zero", base({ steps: [baseStep({ timeout: 0 })] })],
+    ["timeout over the most", base({ steps: [baseStep({ timeout: 301 })] })],
     ["negative cache_ttl", base({ steps: [baseStep({ cache_ttl: -5 })] })],
     ["string cache_ttl", base({ steps: [baseStep({ cache_ttl: "300" })] })],
     ["non-string header value", base({ steps: [baseStep({ headers: { a: 1 } })] })],

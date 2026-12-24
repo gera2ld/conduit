@@ -148,6 +148,7 @@ at load time.
 | `body`            | no       | object           | Request body (non-`GET`): `{ type, transform }`; see [Body and output](#body-and-output) |
 | `needs`           | no       | array of strings | Steps to wait for without reading them; see [Ordering](#ordering-and-cycles)             |
 | `cache_ttl`       | no       | number ≥ 0       | `GET`-only response cache lifetime in seconds; `0` disables                              |
+| `timeout`         | no       | number > 0       | Seconds the request may take, up to 300; `10` by default                                 |
 | `output_schema`   | no       | JSON Schema      | Validates this step's parsed response                                                    |
 
 Two rules about the step object are worth stating explicitly, because they fail
@@ -394,7 +395,9 @@ to leave the parameter out.
 methods, a transform yielding `undefined` sends no body. A `GET` that needs parameters
 wants `query_transform` instead.
 
-**Each request times out after 10 seconds.** There is no per-step timeout field.
+**Each request times out after 10 seconds.** Set `timeout` on a step whose server needs
+longer, in seconds and up to 300. It covers the request until its whole response has been
+read.
 
 **Nothing is sent unless it is asked for.** A step sends the headers its own `headers`
 declare and no others — no `User-Agent`, no `Accept-Language`. Pass `headers` to

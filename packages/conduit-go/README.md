@@ -107,7 +107,7 @@ surprising enough to be worth stating outright.
 - **An unset `env` variable reaches a header as the literal text `undefined`**, so
   append `?? ""` to guard. This is replicated deliberately; see the corpus case
   `unset-env-var-becomes-literal-undefined`.
-- **The request timeout is a fixed 10s** with no per-step override.
+- **A request times out after 10s**, unless its step sets a `timeout`.
 - **The cache key ignores headers**, so a response cached for one set of credentials
   can be served to another. Do not set `cache_ttl` on a URL whose response varies by
   auth.

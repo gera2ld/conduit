@@ -126,6 +126,13 @@
           "minimum": 0,
           "description": "GET-only response cache lifetime in seconds; 0 or omitted disables caching. The key is method + url + query string sorted by key. HEADERS ARE NOT PART OF THE KEY — do not cache a URL whose response varies by credentials."
         },
+        "timeout": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 300,
+          "default": 10,
+          "description": "How many seconds the request may take, until its whole response has been read. 10 if omitted."
+        },
         "output_schema": {
           "description": "JSON Schema validating this step's parsed response. Same leniency as input_schema."
         }
