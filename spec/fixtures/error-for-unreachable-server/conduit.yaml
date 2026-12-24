@@ -1,0 +1,6 @@
+name: error_for_unreachable_server
+steps:
+  - id: s
+    url: '"http://127.0.0.1:1/x"'
+output:
+  transform: '$conduit_text("s")'

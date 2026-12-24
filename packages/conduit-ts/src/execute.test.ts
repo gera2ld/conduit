@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { compileConduit } from "./compile";
-import { executeConduit, type ConduitCache } from "./execute";
+import { executeConduit, RequestError, type ConduitCache } from "./execute";
 import { conduitSchema, parseConduit, type Conduit } from "./types";
 import { load as loadYaml } from "js-yaml";
 
@@ -46,6 +46,10 @@ beforeAll(() => {
             return Response.json({ error: "boom" }, { status: 500 });
           }
           return Response.json({ hits: countedHits, v: url.searchParams.get("v") ?? "" });
+        }
+        case "/broken-page": {
+          const headers = { "content-type": "text/html; charset=utf-8" };
+          return new Response("<h1>Oops</h1>", { status: 502, headers });
         }
         case "/echo": {
           return Response.json(await request.json());
@@ -234,13 +238,21 @@ describe("executeConduit", () => {
     await expect(executeConduit(def, {})).resolves.toBe("plain text");
   });
 
-  test("propagates HTTP errors with step context", async () => {
-    const def = conduitSchema.parse({
-      name: "broken",
-      steps: [{ id: "s", url: `"${baseUrl}/notfound"` }],
-      output_transform: "steps.s",
+  // The corpus can only pin what an error contains, not what it leaves out.
+  test("a request error leaves out HTML, and the step", async () => {
+    const def = parseConduit({
+      name: "t",
+      steps: [{ id: "s", url: `"${baseUrl}/broken-page"` }],
+      output: { transform: '$conduit_text("s")' },
     });
-    await expect(executeConduit(def, {})).rejects.toThrow('Step "s" failed (GET');
+    const error = await executeConduit(def, {}).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(RequestError);
+    expect(error).toMatchObject({
+      message: "Bad Gateway",
+      step: "s",
+      method: "GET",
+      url: `${baseUrl}/broken-page`,
+    });
   });
 
   test("detects dependency cycles at execution time", async () => {
@@ -328,7 +340,7 @@ describe("scheduling", () => {
       ],
       output_transform: "1",
     });
-    await expect(executeConduit(def, {})).rejects.toThrow('Step "fail" failed');
+    await expect(executeConduit(def, {})).rejects.toMatchObject({ step: "fail" });
     await Bun.sleep(150);
     expect(seen.sort()).toEqual(["/fail", "/slow"]);
     stop();
@@ -496,8 +508,8 @@ describe("GET cache", () => {
       output_transform: "steps.s",
     });
     const cache: ConduitCache = new Map();
-    await expect(executeConduit(def, {}, { cache })).rejects.toThrow('Step "s" failed');
-    await expect(executeConduit(def, {}, { cache })).rejects.toThrow('Step "s" failed');
+    await expect(executeConduit(def, {}, { cache })).rejects.toThrow('{"error":"boom"}');
+    await expect(executeConduit(def, {}, { cache })).rejects.toThrow('{"error":"boom"}');
     expect(countedHits).toBe(2);
     expect(cache.size).toBe(0);
   });
@@ -613,6 +625,6 @@ describe("compileConduit", () => {
     process.env.CONDUIT_TEST_TOKEN = "tok123";
     const fn = compileConduit(def);
     await expect(fn({}, { env: { CONDUIT_TEST_TOKEN: "tok123" } })).resolves.toBe(true);
-    await expect(fn({}, { env: {} })).rejects.toThrow('Step "call" failed');
+    await expect(fn({}, { env: {} })).rejects.toThrow('{"error":"unauthorized"}');
   });
 });

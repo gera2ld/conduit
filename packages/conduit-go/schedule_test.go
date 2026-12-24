@@ -1,6 +1,7 @@
 package conduitgo
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -44,7 +45,8 @@ output_transform: '1'
 		t.Fatal(err)
 	}
 	_, err = Run(t.Context(), def, nil, Options{})
-	if err == nil || !strings.Contains(err.Error(), `Step "fail" failed`) {
+	var failed *RequestError
+	if !errors.As(err, &failed) || failed.Step != "fail" {
 		t.Fatalf("expected the failing step's error, got %v", err)
 	}
 	slices.Sort(seen)

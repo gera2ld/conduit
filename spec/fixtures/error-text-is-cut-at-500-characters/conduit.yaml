@@ -1,0 +1,6 @@
+name: error_text_is_cut_at_500_characters
+steps:
+  - id: s
+    url: '"{{base_url}}/fail"'
+output:
+  transform: '$conduit_text("s")'

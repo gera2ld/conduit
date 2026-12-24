@@ -411,10 +411,23 @@ a definition send credentials the caller does not know about.
 `$conduit_text` or `$conduit_base64`; see [Reading responses](#reading-responses). The
 response's own `content-type` is not consulted.
 
-**A non-2xx status fails the step.** The error names the step, method, and URL:
+**A failed request fails the run.** Whoever called the conduit knows nothing of its steps,
+so the error only says what went wrong:
+
+| Failure          | Error                                                                 |
+| ---------------- | --------------------------------------------------------------------- |
+| A non-2xx status | The response, if it is JSON or text, or else the status (`Not Found`) |
+| No answer        | `Timed out after 10 seconds` or `Could not reach the server`          |
+| A relative URL   | `Invalid URL`                                                         |
+
+HTML pages are left out, and a response is cut at 500 characters. The caller sees the rest
+as it is, so mind APIs that put secrets in their errors.
+
+The step, method and URL are logged to stderr, and are fields of the error, a
+`RequestError` in both TypeScript and Go:
 
 ```
-Step "user" failed (GET https://api.example.com/users/): Not Found
+[conduit] Step user GET https://api.example.com/users/ failed: {"error":"no such user"}
 ```
 
 ### Body and output

@@ -1,0 +1,6 @@
+name: error_for_relative_url
+steps:
+  - id: s
+    url: '"/users"'
+output:
+  transform: '$conduit_text("s")'

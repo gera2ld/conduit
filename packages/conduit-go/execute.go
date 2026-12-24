@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,6 +20,42 @@ import (
 // requestTimeout is fixed at 10s. The reference implementation inherits this from
 // its HTTP helper and offers no per-step override, so neither does this one.
 const requestTimeout = 10 * time.Second
+
+const maxErrorText = 500
+
+// RequestError is a step's request that failed. Its message is for whoever called the
+// conduit, who knows nothing of its steps; the fields are for whoever wrote it, and are
+// logged too.
+type RequestError struct {
+	Step    string
+	Method  string
+	URL     string
+	Message string
+	// Cause is the underlying error, if there is one. It can name the host.
+	Cause error
+}
+
+func (e *RequestError) Error() string { return e.Message }
+
+func (e *RequestError) Unwrap() error { return e.Cause }
+
+// errorText is what a failed response says about itself. Only JSON and plain text are
+// written for whoever reads an error, and a page of HTML isn't.
+func errorText(contentType, text string) string {
+	kind, _, _ := strings.Cut(contentType, ";")
+	kind = strings.ToLower(strings.TrimSpace(kind))
+	readable := kind == "application/json" ||
+		strings.HasSuffix(kind, "+json") ||
+		(strings.HasPrefix(kind, "text/") && kind != "text/html")
+	if !readable {
+		return ""
+	}
+	chars := []rune(strings.TrimSpace(text))
+	if len(chars) > maxErrorText {
+		return string(chars[:maxErrorText]) + "…"
+	}
+	return string(chars)
+}
 
 // resolveHeaders merges the header layers into what goes on the wire, lowest
 // precedence first: the caller's headers, then the step's own.
@@ -394,9 +431,18 @@ func bodyReader(body []byte) io.Reader {
 }
 
 func fetch(ctx context.Context, s Step, urlStr string, query map[string]any, header http.Header, body []byte) (*stepResult, error) {
+	method := s.Method
+	if method == "" {
+		method = MethodGet
+	}
+	fail := func(message string, cause error) error {
+		errLog.Printf("[conduit] Step %s %s %s failed: %s", s.ID, method, urlStr, message)
+		return &RequestError{Step: s.ID, Method: string(method), URL: urlStr, Message: message, Cause: cause}
+	}
+
 	parsed, err := url.Parse(urlStr)
-	if err != nil {
-		return nil, fmt.Errorf("Step %q failed (%s %s): %v", s.ID, s.Method, urlStr, err)
+	if err != nil || !parsed.IsAbs() {
+		return nil, fail("Invalid URL", err)
 	}
 	// query_transform REPLACES the whole query string, including any the URL
 	// already carried. Start from empty rather than merging.
@@ -409,30 +455,36 @@ func fetch(ctx context.Context, s Step, urlStr string, query map[string]any, hea
 	reqCtx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 
-	method := s.Method
-	if method == "" {
-		method = MethodGet
-	}
 	req, err := http.NewRequestWithContext(reqCtx, string(method), parsed.String(), bodyReader(body))
 	if err != nil {
-		return nil, fmt.Errorf("Step %q failed (%s %s): %v", s.ID, method, urlStr, err)
+		return nil, fail(err.Error(), err)
 	}
 	req.Header = header
 
+	unreachable := func(err error) error {
+		if ctx.Err() == nil && errors.Is(reqCtx.Err(), context.DeadlineExceeded) {
+			return fail(fmt.Sprintf("Timed out after %d seconds", int(requestTimeout.Seconds())), err)
+		}
+		return fail("Could not reach the server", err)
+	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("Step %q failed (%s %s): %v", s.ID, method, urlStr, err)
+		return nil, unreachable(err)
 	}
 	defer res.Body.Close()
 
 	raw, err := io.ReadAll(res.Body)
 	if err != nil {
-		return nil, fmt.Errorf("Step %q failed (%s %s): %v", s.ID, method, urlStr, err)
+		return nil, unreachable(err)
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		// Match the reference implementation, which reports the bare status text
-		// (e.g. "Not Found") rather than Go's "404 Not Found".
-		return nil, fmt.Errorf("Step %q failed (%s %s): %s", s.ID, method, urlStr, statusText(res))
+		message := errorText(res.Header.Get("Content-Type"), (&rawResponse{body: raw}).bodyText())
+		if message == "" {
+			// Match the reference implementation, which reports the bare status text
+			// (e.g. "Not Found") rather than Go's "404 Not Found".
+			message = statusText(res)
+		}
+		return nil, fail(message, nil)
 	}
 	// Parse as JSON when possible, otherwise keep the raw text.
 	var data any

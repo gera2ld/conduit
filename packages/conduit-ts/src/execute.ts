@@ -146,11 +146,48 @@ function rebuildResponse(data: unknown): RawResponse {
 
 const REQUEST_TIMEOUT = 10_000;
 
+const MAX_ERROR_TEXT = 500;
+
+/**
+ * A step's request that failed. The message is for whoever called the conduit, who knows
+ * nothing of its steps; the rest is for whoever wrote it, and is logged too.
+ */
+export class RequestError extends Error {
+  override name = "RequestError";
+
+  constructor(
+    readonly step: string,
+    readonly method: string,
+    readonly url: string,
+    cause: unknown,
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
+/**
+ * What a failed response says about itself. Only JSON and plain text are written for
+ * whoever reads an error, and a page of HTML isn't.
+ */
+function errorText(contentType: string | null, text: string): string {
+  const type = (contentType ?? "").split(";")[0].trim().toLowerCase();
+  const readable =
+    type === "application/json" ||
+    type.endsWith("+json") ||
+    (type.startsWith("text/") && type !== "text/html");
+  if (!readable) return "";
+  const chars = [...text.trim()];
+  return chars.length > MAX_ERROR_TEXT
+    ? `${chars.slice(0, MAX_ERROR_TEXT).join("")}…`
+    : chars.join("");
+}
+
 async function request(
   url: string,
   query: Record<string, unknown> | undefined,
   init: { method: string; headers: Record<string, string>; body?: EncodedBody["body"] },
 ): Promise<StepResult> {
+  if (!URL.canParse(url)) throw new Error("Invalid URL");
   const target = new URL(url);
   if (query) target.search = buildSearchParams(query).toString();
   const info = { url: target.toString(), method: init.method };
@@ -160,10 +197,18 @@ async function request(
     res = await fetch(target, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT) });
     body = new Uint8Array(await res.arrayBuffer());
   } catch (err) {
-    throw new SimpleRequestError((err as Error)?.message || `${err}`, info, res, err);
+    // The original can name the host, so it is only the cause.
+    const timedOut = (err as Error)?.name === "TimeoutError";
+    const message = timedOut
+      ? `Timed out after ${REQUEST_TIMEOUT / 1000} seconds`
+      : "Could not reach the server";
+    throw new SimpleRequestError(message, info, res, err);
   }
   const text = decodeText(body);
-  if (!res.ok) throw new SimpleRequestError(res.statusText, info, res, text);
+  if (!res.ok) {
+    const reason = errorText(res.headers.get("content-type"), text);
+    throw new SimpleRequestError(reason || res.statusText || `HTTP ${res.status}`, info, res, text);
+  }
 
   const headers: Record<string, string> = {};
   res.headers.forEach((value, name) => {
@@ -282,7 +327,9 @@ async function runStep(
         ...(body !== undefined ? { body } : {}),
       });
     } catch (err) {
-      throw new Error(`Step "${step.id}" failed (${method} ${url}): ${err}`, { cause: err });
+      const error = new RequestError(step.id, method, url, err);
+      console.error("[conduit] Step %s %s %s failed: %s", step.id, method, url, error.message);
+      throw error;
     }
     // Progress/diagnostic output goes to stderr so piped stdout stays pure data.
     console.error("[conduit] Step %s %s %s -> %dms", step.id, method, url, Date.now() - startedAt);
