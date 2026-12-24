@@ -37,9 +37,6 @@ beforeAll(() => {
           }
           return Response.json({ ok: true });
         }
-        case "/params": {
-          return Response.json({ query: Object.fromEntries(url.searchParams) });
-        }
         case "/counted": {
           countedHits += 1;
           if (url.searchParams.get("v") === "boom") {
@@ -141,74 +138,6 @@ describe("executeConduit", () => {
     expect(outputOverride).toBe(true);
   });
 
-  test("query_transform builds the query string", async () => {
-    const def = conduitSchema.parse({
-      name: "params",
-      steps: [
-        {
-          id: "p",
-          url: `"${baseUrl}/params"`,
-          query_transform: '{ "a": input.a, "b": "static", "c": 42 }',
-        },
-      ],
-      output_transform: "steps.p.query",
-    });
-    const output = (await executeConduit(def, { a: "x" })) as Record<string, string>;
-    expect(output).toEqual({ a: "x", b: "static", c: "42" });
-  });
-
-  test("validates input against input_schema", async () => {
-    const def = conduitSchema.parse({
-      name: "typed",
-      input_schema: {
-        type: "object",
-        required: ["city"],
-        properties: { city: { type: "string" } },
-      },
-      steps: [{ id: "s", url: `"${baseUrl}/text"` }],
-      output_transform: "steps.s",
-    });
-    await expect(executeConduit(def, {})).rejects.toThrow('Conduit "typed" input');
-    await expect(executeConduit(def, { city: 42 })).rejects.toThrow('Conduit "typed" input');
-    await expect(executeConduit(def, { city: "SF" })).resolves.toBe("plain text");
-  });
-
-  test("throws when step output fails its output_schema", async () => {
-    const def = conduitSchema.parse({
-      name: "strict_step",
-      steps: [
-        {
-          id: "s",
-          url: `"${baseUrl}/text"`,
-          output_schema: { type: "object" },
-        },
-      ],
-      output_transform: "steps.s",
-    });
-    await expect(executeConduit(def, {})).rejects.toThrow(
-      'Step "s" output validation failed: data must be object',
-    );
-  });
-
-  test("passes when step output matches its output_schema", async () => {
-    const def = conduitSchema.parse({
-      name: "typed_step",
-      steps: [
-        {
-          id: "s",
-          url: `"${baseUrl}/user"`,
-          query_transform: '{ "uid": "u9" }',
-          output_schema: {
-            type: "object",
-            required: ["user"],
-          },
-        },
-      ],
-      output_transform: "steps.s.user.name",
-    });
-    await expect(executeConduit(def, {})).resolves.toBe("Gerald");
-  });
-
   test("throws when final output fails output_schema", async () => {
     const def = conduitSchema.parse({
       name: "strict_final",
@@ -217,25 +146,6 @@ describe("executeConduit", () => {
       output_transform: "'text'",
     });
     await expect(executeConduit(def, {})).rejects.toThrow('Conduit "strict_final" output');
-  });
-
-  test("skips provided-but-invalid schemas instead of throwing", async () => {
-    const def = conduitSchema.parse({
-      name: "loose",
-      output_schema: { type: "strng" },
-      steps: [{ id: "s", url: `"${baseUrl}/text"`, output_schema: { type: "strng" } }],
-      output_transform: "steps.s",
-    });
-    await expect(executeConduit(def, {})).resolves.toBe("plain text");
-  });
-
-  test("keeps non-JSON responses as text", async () => {
-    const def = conduitSchema.parse({
-      name: "raw",
-      steps: [{ id: "s", url: `"${baseUrl}/text"` }],
-      output_transform: "steps.s",
-    });
-    await expect(executeConduit(def, {})).resolves.toBe("plain text");
   });
 
   // The corpus can only pin what an error contains, not what it leaves out.
@@ -253,21 +163,6 @@ describe("executeConduit", () => {
       method: "GET",
       url: `${baseUrl}/broken-page`,
     });
-  });
-
-  test("detects dependency cycles at execution time", async () => {
-    const raw = {
-      name: "cycle",
-      steps: [
-        { id: "a", url: `${baseUrl}/text`, needs: ["b"] },
-        { id: "b", url: `${baseUrl}/text`, needs: ["a"] },
-      ],
-      output_transform: "null",
-    };
-    expect(() => parseConduit(raw)).not.toThrow();
-    await expect(executeConduit(conduitSchema.parse(raw), {})).rejects.toThrow(
-      "Cycle detected in conduit steps",
-    );
   });
 });
 
@@ -534,12 +429,6 @@ describe("GET cache", () => {
 });
 
 describe("parseConduit", () => {
-  test("rejects unknown top-level keys", () => {
-    expect(() =>
-      parseConduit({ name: "x", steps: [], output_transform: "1", typo_key: true }),
-    ).toThrow();
-  });
-
   test("rejects duplicate step ids", () => {
     expect(() =>
       parseConduit({
@@ -561,19 +450,6 @@ describe("parseConduit", () => {
         output_transform: "1",
       }),
     ).toThrow("needs unknown step");
-  });
-
-  test("allows forward references to later steps", () => {
-    expect(() =>
-      parseConduit({
-        name: "forward",
-        steps: [
-          { id: "a", url: "https://example.com", needs: ["b"] },
-          { id: "b", url: "https://example.com" },
-        ],
-        output_transform: "1",
-      }),
-    ).not.toThrow();
   });
 
   test("defaults method to GET", () => {
@@ -600,16 +476,6 @@ describe("user_posts example", () => {
 });
 
 describe("compileConduit", () => {
-  test("compiles to a plain async function", async () => {
-    const fn = compileConduit(userOrdersDef());
-    expect(typeof fn).toBe("function");
-    const output = await fn({ user_query_id: "u1" });
-    expect(output).toEqual({
-      user_name: "Gerald",
-      high_value_orders: ["o1", "o3"],
-    });
-  });
-
   test("compiled function accepts per-call env", async () => {
     const def = conduitSchema.parse({
       name: "secure",

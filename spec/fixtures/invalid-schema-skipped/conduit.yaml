@@ -1,4 +1,6 @@
 name: bad_schema
+output_schema:
+  type: strng
 steps:
   - id: s
     url: '"{{base_url}}/text"'

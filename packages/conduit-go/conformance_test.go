@@ -171,20 +171,3 @@ func TestResolveNeeds(t *testing.T) {
 		t.Fatalf("a should need nothing, got %v", got)
 	}
 }
-
-// TestCycleDetection confirms a cycle is a run-time error, not a parse error.
-func TestCycleDetection(t *testing.T) {
-	def, err := Parse([]byte(
-		"name: cycle\nsteps:\n" +
-			"  - id: a\n    url: u\n    needs: [b]\n" +
-			"  - id: b\n    url: u\n    needs: [a]\n" +
-			"output_transform: '1'\n"))
-	if err != nil {
-		t.Fatalf("a cycle must parse, got %v", err)
-	}
-	if _, err := def.resolveNeeds(); err == nil {
-		t.Fatal("expected a cycle error")
-	} else if !strings.Contains(err.Error(), "Cycle detected in conduit steps") {
-		t.Fatalf("unexpected error: %v", err)
-	}
-}
